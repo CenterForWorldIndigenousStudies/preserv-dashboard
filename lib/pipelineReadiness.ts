@@ -9,8 +9,10 @@ import { db } from '@lib/db'
 import { normalizeNeedsReviewValue } from '@lib/needsReview'
 import { appendReviewHistoryEpisode } from '@lib/reviewHistory'
 import { normalizeAccessLevel } from '@lib/search'
+import type { CollectionMembership } from '@lib/collectionMembership'
 import {
   getDocumentCollectionMemberships,
+  getDocumentCollectionMembershipsByDocument,
   type CollectionMembershipDataClient,
 } from '@lib/queries/collectionMembershipQueries'
 import { evaluateCandidateReadiness, projectCandidateMetadata, type ReadinessReasonGroup } from '@lib/readiness'
@@ -19,6 +21,7 @@ import type { Prisma, PrismaClient } from '@lib/prisma/generated/client'
 type ReadinessDbClient = PrismaClient | Prisma.TransactionClient
 
 const READINESS_SERVICE_KEY = 'readiness'
+const READINESS_TRANSACTION_TIMEOUT_MS = 30_000
 
 interface StoredMetadataRow {
   document_id: string
@@ -41,13 +44,19 @@ interface CandidateReadinessDocument {
 }
 
 export async function finalizePipelineBatchReadiness(batchId: string, client: ReadinessDbClient = db): Promise<void> {
-  await client.$transaction(async (tx) => {
-    const links = (await tx.document_to_batches.findMany({
-      where: { batch_id: batchId },
-      select: { document_id: true },
-    })) as BatchLinkRow[]
-    await refreshDocumentReadinessInTransaction(tx, links.map((link) => link.document_id))
-  })
+  await client.$transaction(
+    async (tx) => {
+      const links = (await tx.document_to_batches.findMany({
+        where: { batch_id: batchId },
+        select: { document_id: true },
+      })) as BatchLinkRow[]
+      await refreshDocumentReadinessInTransaction(
+        tx,
+        links.map((link) => link.document_id),
+      )
+    },
+    { timeout: READINESS_TRANSACTION_TIMEOUT_MS },
+  )
 }
 
 export async function refreshDocumentReadinessInTransaction(
@@ -58,7 +67,15 @@ export async function refreshDocumentReadinessInTransaction(
   if (normalizedDocumentIds.length === 0) return
 
   const documents = await loadCandidateReadinessDocuments(client, normalizedDocumentIds)
-  await Promise.all(documents.map((document) => finalizeCandidateReadiness(client, document)))
+  const membershipsByDocument = await getDocumentCollectionMembershipsByDocument(
+    documents.map((document) => document.id),
+    client as unknown as CollectionMembershipDataClient,
+  )
+  await Promise.all(
+    documents.map((document) =>
+      finalizeCandidateReadiness(client, document, membershipsByDocument.get(document.id) ?? []),
+    ),
+  )
 }
 
 export async function evaluateDocumentReadiness(
@@ -181,6 +198,7 @@ async function loadCandidateReadinessDocuments(
 async function finalizeCandidateReadiness(
   client: Prisma.TransactionClient,
   document: CandidateReadinessDocument,
+  collectionMemberships: CollectionMembership[],
 ): Promise<void> {
   if (document.latestState?.new_state === GENERATED_DOCUMENT_STATES.INGESTED_FEDORA) return
   if (document.latestState?.new_state === GENERATED_DOCUMENT_STATES.REJECTED) return
@@ -193,10 +211,7 @@ async function finalizeCandidateReadiness(
     metadata: projectedMetadata,
     validatedFields: {},
     accessLevels: document.accessLevels,
-    collectionMemberships: await getDocumentCollectionMemberships(
-      document.id,
-      client as unknown as CollectionMembershipDataClient,
-    ),
+    collectionMemberships,
   })
   const activeReasons = mergeActiveReasons(document.activeReviewValue, evaluation.reasonGroups)
   const targetState = activeReasons ? GENERATED_DOCUMENT_STATES.NEEDS_REVIEW : GENERATED_DOCUMENT_STATES.APPROVED
