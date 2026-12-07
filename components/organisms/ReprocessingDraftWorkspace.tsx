@@ -23,8 +23,8 @@ import { ReprocessingDraftDocumentsTable } from '@organisms/ReprocessingDraftDoc
 import { BatchDraftForm } from '@molecules/BatchDraftForm'
 import { ReprocessingDraftSubmissionSummary } from '@molecules/ReprocessingDraftSubmissionSummary'
 import { GoogleDriveFolderTree } from '@molecules/GoogleDriveFolderTree'
-import { ProcessSelectedFoldersPanel } from '@molecules/ProcessSelectedFoldersPanel'
-import type { DriveFolderOption } from '@lib/googleDrive'
+import { ProcessSelectedSourcesPanel } from '@molecules/ProcessSelectedSourcesPanel'
+import type { DriveFolderOption, DriveSourceOption, DriveSourcePage } from '@lib/googleDrive'
 import type { PipelineExecutionRequest, PipelineExecutionFailure } from 'types/pipelineExecution'
 import { Modal } from '@organisms/Modal'
 
@@ -33,11 +33,16 @@ export interface BatchDraftWorkspaceProps {
   initialDraft: ReprocessingDraftDetail | null
   rootFolders?: DriveFolderOption[]
   childFoldersByParent?: Record<string, DriveFolderOption[]>
+  childPagesByParent?: Record<string, DriveSourcePage>
   expandedFolderIds?: Record<string, boolean>
+  loadingFolderIds?: Record<string, boolean>
   selectedFolders?: Record<string, DriveFolderOption>
+  selectedFiles?: Record<string, DriveSourceOption>
   foldersError?: string | null
   onToggleFolderSelection?: (folder: DriveFolderOption) => void
+  onToggleFileSelection?: (file: DriveSourceOption) => void
   onToggleFolderExpansion?: (folderId: string) => void
+  onLoadMore?: (folderId: string, pageToken: string) => void
   onGoogleDriveExpandedChange?: (expanded: boolean) => void
 }
 
@@ -45,6 +50,7 @@ function draftDetailsHaveChanged(
   currentDraft: ReprocessingDraftDetail,
   savedDraft: ReprocessingDraftDetail,
   currentSourceFolderIds: readonly string[],
+  currentSourceFileIds: readonly string[],
 ): boolean {
   return (
     currentDraft.name !== savedDraft.name ||
@@ -55,7 +61,8 @@ function draftDetailsHaveChanged(
     currentDraft.restartStage !== savedDraft.restartStage ||
     JSON.stringify(currentDraft.requestedStages) !== JSON.stringify(savedDraft.requestedStages) ||
     JSON.stringify(currentDraft.pipelineConfig) !== JSON.stringify(savedDraft.pipelineConfig) ||
-    JSON.stringify(currentSourceFolderIds) !== JSON.stringify(savedDraft.sourceFolderIds ?? [])
+    JSON.stringify(currentSourceFolderIds) !== JSON.stringify(savedDraft.sourceFolderIds ?? []) ||
+    JSON.stringify(currentSourceFileIds) !== JSON.stringify(savedDraft.sourceFileIds ?? [])
   )
 }
 
@@ -66,11 +73,16 @@ export function BatchDraftWorkspace({
   initialDraft,
   rootFolders = [],
   childFoldersByParent = {},
+  childPagesByParent,
   expandedFolderIds = {},
+  loadingFolderIds = {},
   selectedFolders,
+  selectedFiles,
   foldersError = null,
   onToggleFolderSelection,
+  onToggleFileSelection,
   onToggleFolderExpansion,
+  onLoadMore,
   onGoogleDriveExpandedChange,
 }: BatchDraftWorkspaceProps): ReactElement | null {
   const router = useRouter()
@@ -94,9 +106,15 @@ export function BatchDraftWorkspace({
   }
   const currentDraft = draft
   const selectedFolderList = selectedFolders ? Object.values(selectedFolders) : []
+  const selectedFileList = selectedFiles ? Object.values(selectedFiles) : []
   const currentSourceFolderIds = selectedFolders
     ? Object.keys(selectedFolders)
     : [...(currentDraft.sourceFolderIds ?? [])]
+  const currentSourceFileIds = selectedFiles ? Object.keys(selectedFiles) : [...(currentDraft.sourceFileIds ?? [])]
+  const effectiveExecutionMode =
+    currentSourceFolderIds.length || currentSourceFileIds.length
+      ? 'normal'
+      : (currentDraft.executionMode ?? 'reprocess')
 
   function updateDraftField<
     Field extends keyof Pick<
@@ -120,6 +138,7 @@ export function BatchDraftWorkspace({
         const sourceFolderIds = selectedFolders
           ? Object.keys(selectedFolders)
           : [...(currentDraft.sourceFolderIds ?? [])]
+        const sourceFileIds = currentSourceFileIds
         const result = await updateBatchDraftAction({
           batchId: currentDraft.id,
           name: currentDraft.name,
@@ -130,6 +149,8 @@ export function BatchDraftWorkspace({
           requestedStages: currentDraft.requestedStages,
           pipelineConfig: currentDraft.pipelineConfig,
           sourceFolderIds,
+          sourceFileIds,
+          executionMode: effectiveExecutionMode,
           sourceDocumentIds: currentDraft.documents.map((document) => document.id),
           reason: currentDraft.reason,
         })
@@ -141,8 +162,10 @@ export function BatchDraftWorkspace({
         const savedValue: ReprocessingDraftDetail = {
           ...currentDraft,
           sourceFolderIds: currentSourceFolderIds,
+          sourceFileIds,
+          executionMode: effectiveExecutionMode,
           pipelineConfig: currentDraft.pipelineConfig
-            ? { ...currentDraft.pipelineConfig, sourceFolderIds: currentSourceFolderIds }
+            ? { ...currentDraft.pipelineConfig, sourceFolderIds: currentSourceFolderIds, sourceFileIds }
             : currentDraft.pipelineConfig,
         }
         setDraft(savedValue)
@@ -201,8 +224,7 @@ export function BatchDraftWorkspace({
     startTransition(() => {
       void (async () => {
         const { requestPipelineExecution } = await import('@actions/pipelineExecution')
-        const executionMode =
-          currentDraft.executionMode ?? (currentDraft.pipelineConfig?.sourceFolderIds?.length ? 'normal' : 'reprocess')
+        const executionMode = effectiveExecutionMode
         const result = await requestPipelineExecution({
           mode: executionMode,
           batchId: currentDraft.id,
@@ -234,10 +256,12 @@ export function BatchDraftWorkspace({
   }
 
   const hasUnsavedChanges =
-    savedDraft !== null && draftDetailsHaveChanged(currentDraft, savedDraft, currentSourceFolderIds)
+    savedDraft !== null &&
+    draftDetailsHaveChanged(currentDraft, savedDraft, currentSourceFolderIds, currentSourceFileIds)
   const hasValidDraftDetails = Boolean(currentDraft.name.trim() && currentDraft.reason.trim())
   const canSave = Boolean(hasUnsavedChanges && hasValidDraftDetails)
-  const hasSources = currentDraft.documents.length > 0 || currentSourceFolderIds.length > 0
+  const hasSources =
+    currentDraft.documents.length > 0 || currentSourceFolderIds.length > 0 || currentSourceFileIds.length > 0
   const canSubmit = hasValidDraftDetails && hasSources && !hasUnsavedChanges && !isPending
 
   return (
@@ -252,8 +276,17 @@ export function BatchDraftWorkspace({
               {currentDraft.name}
             </Typography>
             <Typography variant={'body2'} color={'text.secondary'} sx={{ mt: 1 }}>
-              {`Start at ${getBatchDraftStageLabel(currentDraft.restartStage)} and choose the stages to run. Edit the batch details before submission.`}
+              {effectiveExecutionMode === 'normal'
+                ? currentDraft.restartStage === 'data_ingester'
+                  ? 'Data Ingester runs first. Edit the batch details and selected stages before submission.'
+                  : `Data Ingester runs first, then ${getBatchDraftStageLabel(currentDraft.restartStage)} and the selected stages. Edit the batch details before submission.`
+                : `Start at ${getBatchDraftStageLabel(currentDraft.restartStage)} and choose the stages to run. Edit the batch details before submission.`}
             </Typography>
+            {effectiveExecutionMode === 'normal' && currentDraft.executionMode === 'reprocess' ? (
+              <Alert severity={'info'} sx={{ mt: 1 }}>
+                {'Adding a Google Drive source runs Data Ingester first, then the selected stages.'}
+              </Alert>
+            ) : null}
           </Box>
           <BatchDraftForm
             name={currentDraft.name}
@@ -280,7 +313,7 @@ export function BatchDraftWorkspace({
                       ...current,
                       pipelineConfig: config,
                       requestedStages:
-                        currentDraft.executionMode === 'normal'
+                        effectiveExecutionMode === 'normal'
                           ? batchDraftPipelineConfigToRequestedStages(config)
                           : pipelineConfigToReprocessingRequestedStages(config),
                     }
@@ -290,19 +323,17 @@ export function BatchDraftWorkspace({
             onReasonChange={(value) => updateDraftField('reason', value)}
             onSubmit={saveDraft}
             submitLabel={'Save draft'}
-            stageOptions={
-              currentDraft.executionMode === 'normal' ? BATCH_DRAFT_STAGE_OPTIONS : REPROCESSING_STAGE_OPTIONS
-            }
+            stageOptions={effectiveExecutionMode === 'normal' ? BATCH_DRAFT_STAGE_OPTIONS : REPROCESSING_STAGE_OPTIONS}
             getDownstreamStages={
-              currentDraft.executionMode === 'normal' ? getBatchDraftDownstreamStages : getReprocessingDownstreamStages
+              effectiveExecutionMode === 'normal' ? getBatchDraftDownstreamStages : getReprocessingDownstreamStages
             }
             getDefaultPipelineConfig={
-              currentDraft.executionMode === 'normal'
+              effectiveExecutionMode === 'normal'
                 ? getDefaultBatchDraftPipelineConfig
                 : getDefaultReprocessingPipelineConfig
             }
             getRequestedStages={
-              currentDraft.executionMode === 'normal'
+              effectiveExecutionMode === 'normal'
                 ? batchDraftPipelineConfigToRequestedStages
                 : pipelineConfigToReprocessingRequestedStages
             }
@@ -315,13 +346,23 @@ export function BatchDraftWorkspace({
               onRemove={removeDocument}
             />
           ) : null}
-          {selectedFolderList.length > 0 ? <ProcessSelectedFoldersPanel folders={selectedFolderList} /> : null}
+          {selectedFolders && selectedFiles && onToggleFolderSelection && onToggleFileSelection ? (
+            <ProcessSelectedSourcesPanel
+              folders={selectedFolderList}
+              files={selectedFileList}
+              onRemoveFolder={onToggleFolderSelection}
+              onRemoveFile={onToggleFileSelection}
+            />
+          ) : null}
           {selectedFolders && onToggleFolderSelection && onToggleFolderExpansion ? (
             <GoogleDriveFolderTree
               rootFolders={rootFolders}
               childFoldersByParent={childFoldersByParent}
+              childPagesByParent={childPagesByParent}
               expandedFolderIds={expandedFolderIds}
+              loadingFolderIds={loadingFolderIds}
               selectedFolderIds={selectedFolders}
+              selectedFileIds={selectedFiles}
               error={foldersError}
               expanded={googleDriveExpanded}
               onExpandedChange={(expanded) => {
@@ -329,17 +370,21 @@ export function BatchDraftWorkspace({
                 onGoogleDriveExpandedChange?.(expanded)
               }}
               onToggleFolderSelection={onToggleFolderSelection}
+              onToggleFileSelection={onToggleFileSelection}
               onToggleFolderExpansion={onToggleFolderExpansion}
+              onLoadMore={onLoadMore}
             />
           ) : null}
           {!hasSources ? (
             <Alert severity={'warning'}>
-              {'Add at least one source folder or document before submitting this draft.'}
+              {'Add at least one source folder, file, or document before submitting this draft.'}
             </Alert>
           ) : null}
           <ReprocessingDraftSubmissionSummary
             documentCount={currentDraft.documents.length}
             sourceFolderCount={currentSourceFolderIds.length}
+            sourceFileCount={currentSourceFileIds.length}
+            startsWithDataIngester={effectiveExecutionMode === 'normal'}
             restartStage={currentDraft.restartStage}
             requestedStages={currentDraft.requestedStages}
             collectionName={currentDraft.collectionName}

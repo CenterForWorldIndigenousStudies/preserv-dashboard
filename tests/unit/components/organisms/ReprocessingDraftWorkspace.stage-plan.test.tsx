@@ -7,9 +7,17 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import ThemeProvider from '@components/ThemeProvider'
 import { ReprocessingDraftWorkspace, SUBMIT_LABEL } from '@organisms/ReprocessingDraftWorkspace'
 
+const { mockUpdateDraft, mockSubmitDraft } = vi.hoisted(() => ({
+  mockUpdateDraft: vi.fn(),
+  mockSubmitDraft: vi.fn(),
+}))
+
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ refresh: vi.fn(), push: vi.fn() }),
 }))
+
+vi.mock('@actions/batchDrafts', () => ({ updateBatchDraftAction: mockUpdateDraft }))
+vi.mock('@actions/pipelineExecution', () => ({ requestPipelineExecution: mockSubmitDraft }))
 
 vi.mock('@molecules/ReprocessingDraftForm', () => ({
   ReprocessingDraftForm: (props: {
@@ -78,6 +86,7 @@ describe('ReprocessingDraftWorkspace stage-plan editing', () => {
     mountedRoot = undefined
     document.body.replaceChildren()
     vi.restoreAllMocks()
+    vi.clearAllMocks()
   })
 
   it('disables submission when the stage plan has unsaved changes', () => {
@@ -104,5 +113,83 @@ describe('ReprocessingDraftWorkspace stage-plan editing', () => {
     })
 
     expect(submitButton().disabled).toBe(true)
+  })
+
+  it('shows the Data Ingester mode when a file is added to a document-only draft', () => {
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    mountedRoot = createRoot(container)
+    act(() =>
+      mountedRoot?.render(
+        <ThemeProvider>
+          <ReprocessingDraftWorkspace
+            initialDraft={{ ...buildDraft(), executionMode: 'reprocess' }}
+            selectedFolders={{}}
+            selectedFiles={{ file: { id: 'file', name: 'File.pdf', itemType: 'file', parentId: 'root' } }}
+            onToggleFolderSelection={() => {}}
+            onToggleFileSelection={() => {}}
+            onToggleFolderExpansion={() => {}}
+          />
+        </ThemeProvider>,
+      ),
+    )
+    expect(container.textContent).toContain('Adding a Google Drive source runs Data Ingester first')
+    expect(container.textContent).toContain('File.pdf')
+    expect(
+      [...container.querySelectorAll('button')]
+        .find((button) => button.textContent?.includes(SUBMIT_LABEL))
+        ?.hasAttribute('disabled'),
+    ).toBe(true)
+  })
+
+  it('saves a new Drive file and submits the draft in normal mode with its stages intact', async () => {
+    mockUpdateDraft.mockResolvedValue({ ok: true, batchId: 'draft-1' })
+    mockSubmitDraft.mockResolvedValue({ ok: true, batchId: 'draft-1' })
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    mountedRoot = createRoot(container)
+    act(() =>
+      mountedRoot?.render(
+        <ThemeProvider>
+          <ReprocessingDraftWorkspace
+            initialDraft={{ ...buildDraft(), executionMode: 'reprocess' }}
+            selectedFolders={{}}
+            selectedFiles={{ file: { id: 'file', name: 'File.pdf', itemType: 'file', parentId: 'root' } }}
+            onToggleFolderSelection={() => {}}
+            onToggleFileSelection={() => {}}
+            onToggleFolderExpansion={() => {}}
+          />
+        </ThemeProvider>,
+      ),
+    )
+
+    const button = (label: string): HTMLButtonElement | undefined =>
+      [...container.querySelectorAll<HTMLButtonElement>('button')].find((item) => item.textContent?.trim() === label)
+    expect(button(SUBMIT_LABEL)?.disabled).toBe(true)
+    await act(async () => {
+      button('Save draft')?.click()
+      await Promise.resolve()
+    })
+    expect(mockUpdateDraft).toHaveBeenCalledWith(
+      expect.objectContaining({
+        executionMode: 'normal',
+        sourceFileIds: ['file'],
+        requestedStages: ['metadata_extractor'],
+      }),
+    )
+    expect(button(SUBMIT_LABEL)?.disabled).toBe(false)
+
+    await act(async () => {
+      button(SUBMIT_LABEL)?.click()
+      await Promise.resolve()
+    })
+    expect(mockSubmitDraft).toHaveBeenCalledWith(
+      expect.objectContaining({
+        mode: 'normal',
+        draftBatchId: 'draft-1',
+        restartStage: 'metadata_extractor',
+        requestedStages: ['metadata_extractor'],
+      }),
+    )
   })
 })

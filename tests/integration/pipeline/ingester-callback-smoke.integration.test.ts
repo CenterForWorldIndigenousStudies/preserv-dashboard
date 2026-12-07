@@ -214,6 +214,7 @@ describeDbIntegration('ingester callback smoke (integration)', () => {
     expect(processingDetails.pipeline?.config).toEqual({
       ...pipelineConfig,
       sourceFolderIds: [],
+      sourceFileIds: [],
       sourceDocumentIds: [],
     })
     expect(processingDetails.dataIngester?.callback?.receivedAt).toBe(callbackReceivedAtUnix)

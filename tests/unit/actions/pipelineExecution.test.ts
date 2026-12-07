@@ -15,6 +15,8 @@ const {
   mockGetPipelineExecutionSnapshot,
   mockTriggerMetadataExtractor,
   mockTriggerDataIngesterReprocess,
+  mockTriggerDataIngesterBatch,
+  mockAssertProcessDriveSourcesAllowed,
   mockRevalidatePath,
   mockFindCollectionByCanonicalName,
   mockCreateCollection,
@@ -33,6 +35,8 @@ const {
   mockGetPipelineExecutionSnapshot: vi.fn(),
   mockTriggerMetadataExtractor: vi.fn(),
   mockTriggerDataIngesterReprocess: vi.fn(),
+  mockTriggerDataIngesterBatch: vi.fn(),
+  mockAssertProcessDriveSourcesAllowed: vi.fn(),
   mockRevalidatePath: vi.fn(),
   mockFindCollectionByCanonicalName: vi.fn(),
   mockCreateCollection: vi.fn(),
@@ -62,22 +66,120 @@ vi.mock('@lib/pipelineTriggerRequests', () => ({
   triggerFedoraIngester: vi.fn(),
   triggerMetadataExtractor: mockTriggerMetadataExtractor,
   triggerDataIngesterReprocess: mockTriggerDataIngesterReprocess,
+  triggerDataIngesterBatch: mockTriggerDataIngesterBatch,
   triggerOcrProcessor: vi.fn(),
   triggerPageRotator: vi.fn(),
 }))
 vi.mock('next/cache', () => ({ revalidatePath: mockRevalidatePath }))
+vi.mock('@lib/googleDrive', () => ({ assertProcessDriveSourcesAllowed: mockAssertProcessDriveSourcesAllowed }))
 vi.mock('@lib/queries/collectionQueries', () => ({
   findCollectionByCanonicalName: mockFindCollectionByCanonicalName,
   createCollection: mockCreateCollection,
 }))
 
 import { requestPipelineExecution } from '@actions/pipelineExecution'
+import { getBatchDraftInitialConfig } from '@lib/batchDraftPipeline'
 
 describe('requestPipelineExecution', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mockGetDashboardSession.mockResolvedValue({ user: { email: 'reviewer@example.com' } })
     mockFindCollectionByCanonicalName.mockResolvedValue(null)
+    mockAssertProcessDriveSourcesAllowed.mockResolvedValue(undefined)
+  })
+
+  it('uses the saved Drive sources when submitting a normal draft', async () => {
+    const savedConfig = {
+      ...getBatchDraftInitialConfig(),
+      sourceFolderIds: [],
+      sourceFileIds: ['inside'],
+      sourceDocumentIds: [],
+    }
+    mockGetReprocessingDraft.mockResolvedValue({
+      id: 'draft-1',
+      name: 'File draft',
+      restartStage: 'document_splitter',
+      requestedStages: ['document_splitter'],
+      reason: 'Process',
+      sourceFolderIds: [],
+      sourceFileIds: ['inside'],
+      sourceDocumentIds: [],
+      pipelineConfig: savedConfig,
+      documents: [],
+      collectionName: null,
+    })
+    mockGetPipelineExecutionSnapshot.mockResolvedValue({ batch: { batchId: 'draft-1' }, currentExecution: null })
+    mockTriggerDataIngesterBatch.mockResolvedValue({ batchId: 'draft-1' })
+
+    const result = await requestPipelineExecution({
+      mode: 'normal',
+      batchId: 'draft-1',
+      draftBatchId: 'draft-1',
+      restartStage: 'document_splitter',
+      requestedStages: ['document_splitter'],
+      reason: 'Process',
+      pipelineConfig: { ...savedConfig, sourceFileIds: ['outside'] },
+    })
+
+    expect(result).toMatchObject({ ok: true })
+    expect(mockAssertProcessDriveSourcesAllowed).toHaveBeenCalledWith([], ['inside'])
+    expect(mockTriggerDataIngesterBatch).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ pipelineConfig: savedConfig }),
+    )
+  })
+
+  it('rejects a stale reprocess submission after Drive files were added to the saved draft', async () => {
+    mockGetReprocessingDraft.mockResolvedValue({
+      id: 'draft-1',
+      restartStage: 'metadata_extractor',
+      requestedStages: ['metadata_extractor'],
+      executionMode: 'normal',
+      sourceFolderIds: [],
+      sourceFileIds: ['file-1'],
+      documentCount: 1,
+      documents: [{ id: 'doc-1' }],
+    })
+
+    const result = await requestPipelineExecution({
+      mode: 'reprocess',
+      batchId: 'draft-1',
+      draftBatchId: 'draft-1',
+      restartStage: 'metadata_extractor',
+      requestedStages: ['metadata_extractor'],
+      reason: 'Process',
+    })
+    expect(result.ok).toBe(false)
+    if (result.ok) throw new Error('Expected the stale draft submission to be rejected.')
+    expect(result.error).toContain('mode has changed')
+    expect(mockTriggerDataIngesterReprocess).not.toHaveBeenCalled()
+  })
+
+  it('rejects a normal submission when the saved draft still requires reprocessing', async () => {
+    mockGetReprocessingDraft.mockResolvedValue({
+      id: 'draft-1',
+      restartStage: 'metadata_extractor',
+      requestedStages: ['metadata_extractor'],
+      executionMode: 'reprocess',
+      sourceFolderIds: [],
+      sourceFileIds: [],
+      sourceDocumentIds: ['doc-1'],
+      documentCount: 1,
+      documents: [{ id: 'doc-1' }],
+    })
+
+    const result = await requestPipelineExecution({
+      mode: 'normal',
+      batchId: 'draft-1',
+      draftBatchId: 'draft-1',
+      restartStage: 'metadata_extractor',
+      requestedStages: ['metadata_extractor'],
+      reason: 'Process',
+    })
+    expect(result.ok).toBe(false)
+    if (result.ok) throw new Error('Expected the stale draft submission to be rejected.')
+    expect(result.error).toContain('mode has changed')
+    expect(mockTriggerDataIngesterBatch).not.toHaveBeenCalled()
   })
 
   it('reaches the stable draft execution key when a submitted draft is retried', async () => {

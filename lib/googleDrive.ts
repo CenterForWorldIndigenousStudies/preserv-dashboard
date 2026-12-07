@@ -14,6 +14,16 @@ export interface DriveFolderOption {
   name: string
 }
 
+export interface DriveSourceOption extends DriveFolderOption {
+  itemType: 'folder' | 'file'
+  parentId: string | null
+}
+
+export interface DriveSourcePage {
+  items: DriveSourceOption[]
+  nextPageToken: string | null
+}
+
 interface GoogleServiceAccountCredentials {
   client_email: string
   private_key: string
@@ -29,10 +39,12 @@ export interface DriveFileResponse {
   name?: string | null
   mimeType?: string | null
   parents?: string[] | null
+  trashed?: boolean | null
 }
 
 interface DriveListResponse {
   files?: DriveFileResponse[]
+  nextPageToken?: string | null
 }
 
 function parseServiceAccountJson(raw: string): GoogleServiceAccountCredentials {
@@ -256,4 +268,87 @@ export async function listChildDriveFolders(parentId: string): Promise<DriveFold
     .map(toDriveFolderOption)
     .filter((file): file is DriveFolderOption => file !== null)
     .sort((left, right) => left.name.localeCompare(right.name))
+}
+
+export async function listProcessDriveChildren(parentId: string, pageToken?: string): Promise<DriveSourcePage> {
+  const payload = await fetchDriveJson<DriveListResponse>('/files', {
+    q: `'${parentId.replaceAll("'", "\\'")}' in parents and trashed = false`,
+    fields: 'nextPageToken,files(id,name,mimeType,parents)',
+    pageSize: '200',
+    supportsAllDrives: 'true',
+    includeItemsFromAllDrives: 'true',
+    ...(pageToken ? { pageToken } : {}),
+  })
+  return {
+    items: (payload.files ?? [])
+      .filter((item): item is DriveFileResponse & { id: string; name: string } => Boolean(item.id && item.name && !item.name.trim().startsWith('.')))
+      .map((item) => ({
+        id: item.id,
+        name: item.name,
+        itemType: item.mimeType === GOOGLE_FOLDER_MIME ? 'folder' as const : 'file' as const,
+        parentId: item.parents?.[0] ?? parentId,
+      }))
+      .sort((a, b) => Number(b.itemType === 'folder') - Number(a.itemType === 'folder') || a.name.localeCompare(b.name)),
+    nextPageToken: payload.nextPageToken ?? null,
+  }
+}
+
+async function getProcessDriveItem(id: string): Promise<DriveFileResponse> {
+  return fetchDriveJson<DriveFileResponse>(`/files/${encodeURIComponent(id)}`, {
+    fields: 'id,name,mimeType,parents,trashed',
+    supportsAllDrives: 'true',
+  })
+}
+
+function sourceOption(item: DriveFileResponse): DriveSourceOption {
+  if (!item.id || !item.name || item.trashed) {
+    throw new Error(`Drive source ${item.id ?? 'unknown'} is unavailable or trashed.`)
+  }
+  return {
+    id: item.id,
+    name: item.name,
+    itemType: item.mimeType === GOOGLE_FOLDER_MIME ? 'folder' : 'file',
+    parentId: item.parents?.[0] ?? null,
+  }
+}
+
+export async function resolveProcessDriveSources(ids: readonly string[]): Promise<DriveSourceOption[]> {
+  return Promise.all([...new Set(ids.filter(Boolean))].map(async (id) => sourceOption(await getProcessDriveItem(id))))
+}
+
+export async function assertProcessDriveSourcesAllowed(
+  folderIds: readonly string[],
+  fileIds: readonly string[],
+): Promise<void> {
+  const roots = new Set((await listRootDriveFolders()).map((folder) => folder.id))
+  for (const [ids, expectedType] of [[folderIds, 'folder'], [fileIds, 'file']] as const) {
+    for (const id of ids) {
+      let currentId: string | null = id
+      const seen = new Set<string>()
+      let first = true
+      let allowed = false
+      while (currentId && !seen.has(currentId)) {
+        seen.add(currentId)
+        // Parent ancestry is dependent: the next ID comes from this response.
+        // eslint-disable-next-line no-await-in-loop
+        const item = await getProcessDriveItem(currentId)
+        const source = sourceOption(item)
+        if (first && source.itemType !== expectedType) {
+          throw new Error(`Drive source ${id} is not a ${expectedType}.`)
+        }
+        if (first && expectedType === 'file' && source.name.trim().startsWith('.')) {
+          throw new Error(`Drive file ${id} is hidden and cannot be ingested.`)
+        }
+        if (roots.has(currentId)) {
+          allowed = true
+          break
+        }
+        currentId = source.parentId
+        first = false
+      }
+      if (!allowed) {
+        throw new Error(`Drive source ${id} is outside the Process source folders.`)
+      }
+    }
+  }
 }

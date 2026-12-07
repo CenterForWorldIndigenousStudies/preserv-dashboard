@@ -1,5 +1,7 @@
 # Preservation Dashboard
 
+Keywords: Preservation Dashboard, Process Documents, Drive file selection, operator workflows, deployment
+
 For operator workflows, start with the [Dashboard Workflow Guide](../../documentation/dashboard/WORKFLOWS.md).
 
 ## Overview
@@ -32,7 +34,7 @@ If you want the document processing page working locally as well, you also need:
 
 - access to a running [Preservation Pipeline](../../src/preserv_pipeline/)
 - shared trigger and callback tokens
-- Google Drive service account credentials for the folder browser
+- Google Drive service account credentials for the Process file and folder browser
 
 ## Setup
 

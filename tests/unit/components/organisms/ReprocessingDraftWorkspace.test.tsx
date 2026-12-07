@@ -68,11 +68,14 @@ describe('ReprocessingDraftWorkspace', () => {
         <ReprocessingDraftWorkspace
           initialDraft={{ ...draft, documents: [], documentCount: 0 }}
           selectedFolders={{ 'folder-1': { id: 'folder-1', name: 'Folder 1' } }}
+          selectedFiles={{}}
+          onToggleFolderSelection={() => {}}
+          onToggleFileSelection={() => {}}
         />
       </ThemeProvider>,
     )
 
-    expect(markup).toContain('Selected Folders')
+    expect(markup).toContain('Selected Sources')
     expect(markup).not.toContain('Documents in this draft')
   })
 
@@ -84,6 +87,6 @@ describe('ReprocessingDraftWorkspace', () => {
     )
 
     expect(markup).toContain('Documents in this draft')
-    expect(markup).not.toContain('Selected Folders')
+    expect(markup).not.toContain('Selected Sources')
   })
 })

@@ -219,11 +219,13 @@ describe('process start route', () => {
     expect(ingesterPayload.pipeline_config).toEqual({
       ...pipelineConfig,
       sourceFolderIds: [],
+      sourceFileIds: [],
       sourceDocumentIds: [],
     })
     expect(mockSetProcessBatchPipelineConfig).toHaveBeenCalledWith('batch-1', {
       ...pipelineConfig,
       sourceFolderIds: [],
+      sourceFileIds: [],
       sourceDocumentIds: [],
     })
   })

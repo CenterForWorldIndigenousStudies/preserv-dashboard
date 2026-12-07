@@ -156,6 +156,32 @@ describe('pipelineTriggerRequests', () => {
     })
   })
 
+  it('submits exact Drive file IDs for a file-only draft', async () => {
+    let receivedBody: string | null = null
+    vi.mocked(fetch).mockImplementation((_input, init) => {
+      receivedBody = typeof init?.body === 'string' ? init.body : null
+      return Promise.resolve(buildJsonResponse({ batchId: 'batch-1', status: 'queued', service: 'data_ingester' }))
+    })
+
+    await triggerDataIngesterBatch(buildBatchStatus(), {
+      pipelineConfig: {
+        profileId: 'custom',
+        mode: 'custom',
+        metadataExtraction: { mode: 'direct' },
+        executionPlan: [],
+        sourceFolderIds: [],
+        sourceFileIds: ['drive-file-1'],
+        sourceDocumentIds: [],
+      },
+      requestedStages: ['document_splitter'],
+    })
+
+    expect(JSON.parse(receivedBody ?? '')).toMatchObject({
+      source_file_ids: ['drive-file-1'],
+      source_document_ids: [],
+    })
+  })
+
   it('reports structured pipeline validation details when a trigger is rejected', async () => {
     vi.mocked(fetch).mockResolvedValue(
       new Response(

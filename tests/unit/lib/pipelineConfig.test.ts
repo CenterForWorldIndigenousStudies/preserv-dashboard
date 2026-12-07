@@ -139,6 +139,17 @@ describe('pipelineConfig', () => {
     expect(parsed?.sourceDocumentIds).toEqual(['document-1'])
   })
 
+  it('keeps exact Drive file IDs distinct from database document IDs', () => {
+    const draft = { ...buildDraft(), sourceFileIds: ['drive-file', 'drive-file'], sourceDocumentIds: ['db-doc'] }
+    const config = draftToPipelineConfig(draft)
+    const parsed = parsePipelineConfig(config)
+
+    expect(config.sourceFileIds).toEqual(['drive-file'])
+    expect(parsed?.sourceFileIds).toEqual(['drive-file'])
+    expect(pipelineConfigToDraft(parsed!).sourceFileIds).toEqual(['drive-file'])
+    expect(parsed?.sourceDocumentIds).toEqual(['db-doc'])
+  })
+
   it('parses metadata extraction mode from persisted pipeline config', () => {
     const config = parsePipelineConfig({
       profileId: 'custom',

@@ -1,7 +1,10 @@
+import fs from 'node:fs'
+import path from 'node:path'
 import { type ReactElement } from 'react'
-import { Box, Button, Stack, Typography } from '@mui/material'
+import { Box, Stack } from '@mui/material'
+import ReactMarkdown, { type Components } from 'react-markdown'
+import remarkGfm from 'remark-gfm'
 
-import { BATCHES_PATH } from '@constants/paths'
 import { getProcessBatchStatuses } from '@lib/processBatches'
 import { RECENT_BATCH_LIMIT } from '@lib/processDocuments'
 import { getBatchDraft, getBatchDrafts } from '@lib/queries/batchDraftQueries'
@@ -11,40 +14,42 @@ import { PAGE_LABELS } from '@constants/pageLabels'
 
 export const dynamic = 'force-dynamic'
 
+const GUIDE_FILE = 'PROCESS_DOCUMENTS.md'
+const DASHBOARD_DOCS_URL =
+  'https://github.com/CenterForWorldIndigenousStudies/preserv-pipeline/blob/main/documentation/dashboard/'
+const guideComponents: Components = {
+  h1: ({ children }) => <h2>{children}</h2>,
+  h2: ({ children }) => <h3>{children}</h3>,
+  a: ({ href, children }) => (
+    <a
+      href={
+        href?.startsWith('http') || href?.startsWith('/') ? href : href ? `${DASHBOARD_DOCS_URL}${href}` : undefined
+      }
+    >
+      {children}
+    </a>
+  ),
+}
+
 function ProcessDocumentsInfo(): ReactElement {
+  let filePath = path.join(process.cwd(), '../../documentation/dashboard', GUIDE_FILE)
+  if (!fs.existsSync(filePath)) filePath = path.join(process.cwd(), GUIDE_FILE)
+  const guide = fs.readFileSync(filePath, 'utf-8').replace(/^Keywords:.*\r?\n/m, '')
   return (
-    <Stack spacing={2}>
-      <Typography component={'h2'} variant={'h6'} sx={{ fontWeight: 600, color: 'text.primary' }}>
-        {'Process owns setup, launch, and early confirmation.'}
-      </Typography>
-      <Typography sx={{ maxWidth: '48rem', fontSize: '0.875rem', lineHeight: 1.6, color: 'text.secondary' }}>
-        {
-          'Start new work here, confirm that a batch was accepted, and keep recent status nearby while the run begins. When you need routine monitoring or deeper investigation, continue in Batches.'
-        }
-      </Typography>
-      <Box>
-        <Button
-          href={BATCHES_PATH}
-          variant={'outlined'}
-          sx={{
-            borderRadius: 999,
-            px: 2,
-            py: 1,
-            fontSize: '0.875rem',
-            fontWeight: 500,
-            textTransform: 'none',
-            borderColor: 'rgba(53, 88, 52, 0.25)',
-            color: 'rgb(53, 88, 52)',
-            '&:hover': {
-              borderColor: 'rgb(53, 88, 52)',
-              color: 'text.primary',
-            },
-          }}
-        >
-          {'Open Batches for Monitoring'}
-        </Button>
-      </Box>
-    </Stack>
+    <Box
+      sx={{
+        '& h2, & h3': { color: 'text.primary', mb: 1.5, mt: 2 },
+        '& p, & li': { color: 'text.primary', lineHeight: 1.6 },
+        '& a': { color: 'primary.main' },
+        '& ul': { listStyleType: 'disc', pl: 3 },
+        '& ol': { listStyleType: 'decimal', pl: 3 },
+        '& li': { mb: 0.75 },
+      }}
+    >
+      <ReactMarkdown remarkPlugins={[remarkGfm]} components={guideComponents}>
+        {guide}
+      </ReactMarkdown>
+    </Box>
   )
 }
 
@@ -66,11 +71,11 @@ export default async function ProcessDocumentsPage({ searchParams }: ProcessDocu
     <Stack spacing={4}>
       <PageHeader
         eyebrow={PAGE_LABELS.process}
-        title={'Select Google Drive folders and start a new processing batch.'}
+        title={'Select Google Drive files and folders for a processing batch.'}
         description={
-          'Choose one or more source folders, define a unique batch name, and launch the document-processing pipeline from the dashboard. Use this route for launch and orchestration, then move to Batches for deeper monitoring.'
+          'Choose source files and folders, name the batch, then save a draft. Review the draft and select Process batch when ready. Use Batches to monitor a submitted run.'
         }
-        infoTitle={'Launch Workspace'}
+        infoTitle={'Process workspace guide'}
         infoContent={<ProcessDocumentsInfo />}
       />
       <ProcessDocumentsWorkspace initialBatches={batches} initialDrafts={drafts} initialDraft={draft} />

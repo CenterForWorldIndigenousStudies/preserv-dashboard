@@ -133,10 +133,12 @@ function getPayloadSummary(payload: Record<string, unknown>): Record<string, unk
     pipelineConfigKeys: pipelineConfigRecord ? Object.keys(pipelineConfigRecord).sort() : [],
     pipelineConfigSourceDocumentCount: count(pipelineConfigRecord?.sourceDocumentIds),
     pipelineConfigSourceFolderCount: count(pipelineConfigRecord?.sourceFolderIds),
+    pipelineConfigSourceFileCount: count(pipelineConfigRecord?.sourceFileIds),
     pipelineConfigExecutionPlanCount: count(pipelineConfigRecord?.executionPlan),
     requestedStageCount: count(payload.requested_stages),
     sourceDocumentCount: count(payload.source_document_ids),
     sourceFolderCount: count(payload.source_folder_ids),
+    sourceFileCount: count(payload.source_file_ids),
   }
 }
 
@@ -148,6 +150,7 @@ function createAsyncCallbackPayload(
   executionContext: PipelineExecutionContextInput = {},
   sourceFolderIds: readonly string[] = [],
   includeBatchName = false,
+  sourceFileIds: readonly string[] = [],
 ): Record<string, unknown> {
   if (!batch.startedBy) {
     throw new Error(`Batch ${batch.batchId} is missing startedBy.`)
@@ -175,6 +178,7 @@ function createAsyncCallbackPayload(
     collection: context.collection ?? null,
     pipeline_config: context.pipelineConfig ?? null,
     ...(sourceFolderIds.length > 0 ? { source_folder_ids: [...sourceFolderIds] } : {}),
+    ...(sourceFileIds.length > 0 ? { source_file_ids: [...sourceFileIds] } : {}),
     callback: {
       url: callbackUrl,
       token: readRequiredEnv('PIPELINE_CALLBACK_TOKEN', 'PIPELINE_CALLBACK_TOKEN is not configured.'),
@@ -248,6 +252,7 @@ async function triggerPipelineService(
     executionContext,
     config.includeSourceFolderIds ? executionContext.pipelineConfig?.sourceFolderIds ?? [] : [],
     config.includeBatchName,
+    config.includeSourceFolderIds ? executionContext.pipelineConfig?.sourceFileIds ?? [] : [],
   )
 
   logEvent('info', `${config.serviceName}_trigger_requested`, {
@@ -338,8 +343,9 @@ export async function triggerDataIngesterBatch(
   executionContext: PipelineExecutionContextInput,
 ): Promise<PipelineTriggerAcceptedResponse> {
   const sourceFolderIds = executionContext.pipelineConfig?.sourceFolderIds ?? []
-  if (sourceFolderIds.length === 0 && !(executionContext.sourceDocumentIds ?? []).length) {
-    throw new Error('Data Ingester draft submission requires a folder or document source.')
+  const sourceFileIds = executionContext.pipelineConfig?.sourceFileIds ?? []
+  if (sourceFolderIds.length === 0 && sourceFileIds.length === 0 && !(executionContext.sourceDocumentIds ?? []).length) {
+    throw new Error('Data Ingester draft submission requires a folder, file, or document source.')
   }
 
   return triggerPipelineService(

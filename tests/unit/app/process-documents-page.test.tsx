@@ -40,9 +40,12 @@ describe('ProcessDocumentsPage', () => {
 
     const markup = renderToStaticMarkup(await ProcessDocumentsPage({ searchParams: Promise.resolve({}) }))
 
-    expect(markup).toContain('Use this route for launch and orchestration, then move to Batches for deeper monitoring.')
-    expect(markup).toContain('Process owns setup, launch, and early confirmation.')
-    expect(markup).toContain('Open Batches for Monitoring')
+    expect(markup).toContain('Google Drive files and folders')
+    expect(markup).toContain('Select a folder to include its files recursively')
+    expect(markup).toContain('Select a file to include only that file')
+    expect(markup).toContain('processed once')
+    expect(markup).toContain('Save the draft')
+    expect(markup).toContain('Process batch')
     expect(markup).toContain('/batches')
     expect(markup).toContain('Process workspace stub')
     expect(mockGetProcessBatchStatuses).toHaveBeenCalledWith(3)

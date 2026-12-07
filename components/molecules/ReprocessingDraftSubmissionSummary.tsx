@@ -9,6 +9,8 @@ import type { CallbackStageKey } from 'types/pipelineContracts'
 interface ReprocessingDraftSubmissionSummaryProps {
   documentCount: number
   sourceFolderCount?: number
+  sourceFileCount?: number
+  startsWithDataIngester?: boolean
   restartStage: CallbackStageKey
   requestedStages: readonly CallbackStageKey[]
   collectionName: string | null
@@ -19,6 +21,8 @@ interface ReprocessingDraftSubmissionSummaryProps {
 export function ReprocessingDraftSubmissionSummary({
   documentCount,
   sourceFolderCount = 0,
+  sourceFileCount = 0,
+  startsWithDataIngester = false,
   restartStage,
   requestedStages,
   collectionName,
@@ -26,7 +30,12 @@ export function ReprocessingDraftSubmissionSummary({
   reason,
 }: ReprocessingDraftSubmissionSummaryProps): ReactElement {
   const documentLabel = documentCount === 1 ? 'document' : 'documents'
-  const folderLabel = sourceFolderCount === 1 ? 'folder' : 'folders'
+  const sourceSummary = [
+    sourceFolderCount ? `${sourceFolderCount} ${sourceFolderCount === 1 ? 'folder' : 'folders'}` : null,
+    sourceFileCount ? `${sourceFileCount} ${sourceFileCount === 1 ? 'file' : 'files'}` : null,
+  ]
+    .filter(Boolean)
+    .join(' and ')
 
   return (
     <Paper
@@ -39,13 +48,17 @@ export function ReprocessingDraftSubmissionSummary({
           {'Submission summary'}
         </Typography>
         <Typography variant={'body2'} color={'text.secondary'}>
-          {sourceFolderCount > 0
-            ? `${documentCount} ${documentLabel} and ${sourceFolderCount} ${folderLabel} will be processed as follows:`
+          {sourceSummary
+            ? `${documentCount} ${documentLabel} and ${sourceSummary} will be processed as follows:`
             : `${documentCount} ${documentLabel} will be processed as follows:`}
         </Typography>
         <Typography variant={'body2'}>
           <strong>{'Starts at: '}</strong>
-          {getReprocessingStageLabel(restartStage)}
+          {startsWithDataIngester
+            ? restartStage === 'data_ingester'
+              ? 'Data Ingester'
+              : `Data Ingester, then ${getReprocessingStageLabel(restartStage)}`
+            : getReprocessingStageLabel(restartStage)}
         </Typography>
         <Typography variant={'body2'}>
           <strong>{'Stages: '}</strong>

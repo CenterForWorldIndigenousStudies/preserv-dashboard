@@ -1,12 +1,12 @@
 'use client'
 
 import Link from 'next/link'
-import { useEffect, useMemo, useState, useTransition, type ReactElement } from 'react'
+import { useEffect, useMemo, useRef, useState, useTransition, type ReactElement } from 'react'
 import { useRouter } from 'next/navigation'
 import { Box, Button, Card, CardContent, Stack, Typography } from '@mui/material'
 
 import { BATCHES_PATH, PROCESS_DOCUMENTS_PATH, PROCESS_FOLDERS_PATH } from '@constants/paths'
-import type { DriveFolderOption } from '@lib/googleDrive'
+import type { DriveFolderOption, DriveSourceOption, DriveSourcePage } from '@lib/googleDrive'
 import { useBatchSearch } from '@lib/hooks/useBatchSearch'
 import type { PipelineConfig } from '@lib/pipelineConfig'
 import { BatchDraftForm } from '@molecules/BatchDraftForm'
@@ -14,7 +14,7 @@ import { AccordionPanel } from '@molecules/AccordionPanel'
 import { BatchCart } from '@molecules/BatchCart'
 import { ConfirmationDialog } from '@molecules/ConfirmationDialog'
 import { GoogleDriveFolderTree } from '@molecules/GoogleDriveFolderTree'
-import { ProcessSelectedFoldersPanel } from '@molecules/ProcessSelectedFoldersPanel'
+import { ProcessSelectedSourcesPanel } from '@molecules/ProcessSelectedSourcesPanel'
 import {
   BATCH_DRAFT_STAGE_OPTIONS,
   DEFAULT_BATCH_DRAFT_START_STAGE,
@@ -58,9 +58,12 @@ export function ProcessDocumentsWorkspace({
   const [pipelineConfig, setPipelineConfig] = useState<PipelineConfig>(getBatchDraftInitialConfig)
   const [recentBatches, setRecentBatches] = useState(initialBatches)
   const [rootFolders, setRootFolders] = useState<DriveFolderOption[]>([])
-  const [childFoldersByParent, setChildFoldersByParent] = useState<Record<string, DriveFolderOption[]>>({})
+  const [childPagesByParent, setChildPagesByParent] = useState<Record<string, DriveSourcePage>>({})
   const [expandedFolderIds, setExpandedFolderIds] = useState<Record<string, boolean>>({})
+  const [loadingFolderIds, setLoadingFolderIds] = useState<Record<string, boolean>>({})
+  const loadingPages = useRef(new Set<string>())
   const [selectedFolders, setSelectedFolders] = useState<Record<string, DriveFolderOption>>({})
+  const [selectedFiles, setSelectedFiles] = useState<Record<string, DriveSourceOption>>({})
   const [isGoogleDriveExpanded, setIsGoogleDriveExpanded] = useState(true)
   const [isCreateBatchExpanded, setIsCreateBatchExpanded] = useState(!initialDraft)
   const [foldersError, setFoldersError] = useState<string | null>(null)
@@ -83,6 +86,49 @@ export function ProcessDocumentsWorkspace({
         (initialDraft.sourceFolderIds ?? []).map((folderId) => [folderId, { id: folderId, name: folderId }]),
       ),
     )
+    setSelectedFiles(
+      Object.fromEntries(
+        (initialDraft.sourceFileIds ?? []).map((fileId) => [
+          fileId,
+          {
+            id: fileId,
+            name: fileId,
+            itemType: 'file' as const,
+            parentId: null,
+          },
+        ]),
+      ),
+    )
+    const ids = [...(initialDraft.sourceFolderIds ?? []), ...(initialDraft.sourceFileIds ?? [])]
+    if (!ids.length) return
+    let active = true
+    const params = new URLSearchParams(ids.map((id) => ['selectedId', id]))
+    void fetch(`${PROCESS_FOLDERS_PATH}?${params.toString()}`, { cache: 'no-store' })
+      .then(async (response) => {
+        if (!response.ok) return
+        const payload = (await response.json()) as { items: DriveSourceOption[] }
+        if (!active) return
+        setSelectedFolders((current) =>
+          Object.fromEntries(
+            Object.entries(current).map(([id, folder]) => [
+              id,
+              {
+                ...folder,
+                name: payload.items.find((item) => item.id === id)?.name ?? folder.name,
+              },
+            ]),
+          ),
+        )
+        setSelectedFiles((current) =>
+          Object.fromEntries(
+            Object.entries(current).map(([id, file]) => [id, payload.items.find((item) => item.id === id) ?? file]),
+          ),
+        )
+      })
+      .catch(() => undefined)
+    return () => {
+      active = false
+    }
   }, [initialDraft?.id])
 
   useEffect(() => {
@@ -102,8 +148,13 @@ export function ProcessDocumentsWorkspace({
   }, [])
 
   const selectedFolderList = useMemo(() => Object.values(selectedFolders), [selectedFolders])
+  const selectedFileList = useMemo(() => Object.values(selectedFiles), [selectedFiles])
   const batchNameExists = Boolean(batchName.trim()) && batchSearch.exactMatch !== null
-  const canSubmit = batchName.trim().length > 0 && selectedFolderList.length > 0 && !isSubmitting && !batchNameExists
+  const canSubmit =
+    batchName.trim().length > 0 &&
+    (selectedFolderList.length > 0 || selectedFileList.length > 0) &&
+    !isSubmitting &&
+    !batchNameExists
   const hasNewBatchChanges =
     batchName.length > 0 ||
     collectionName.length > 0 ||
@@ -111,7 +162,8 @@ export function ProcessDocumentsWorkspace({
     reason !== 'Initial preservation batch' ||
     startStage !== DEFAULT_BATCH_DRAFT_START_STAGE ||
     JSON.stringify(pipelineConfig) !== JSON.stringify(getBatchDraftInitialConfig()) ||
-    selectedFolderList.length > 0
+    selectedFolderList.length > 0 ||
+    selectedFileList.length > 0
 
   function resetNewBatchForm(): void {
     setBatchName('')
@@ -121,6 +173,7 @@ export function ProcessDocumentsWorkspace({
     setStartStage(DEFAULT_BATCH_DRAFT_START_STAGE)
     setPipelineConfig(getBatchDraftInitialConfig())
     setSelectedFolders({})
+    setSelectedFiles({})
     setExpandedFolderIds({})
     setSubmitError(null)
     setIsCreateBatchExpanded(true)
@@ -150,28 +203,63 @@ export function ProcessDocumentsWorkspace({
           (initialDraft.sourceFolderIds ?? []).map((folderId) => [folderId, { id: folderId, name: folderId }]),
         ),
       )
+      setSelectedFiles(
+        Object.fromEntries(
+          (initialDraft.sourceFileIds ?? []).map((fileId) => [
+            fileId,
+            {
+              id: fileId,
+              name: fileId,
+              itemType: 'file' as const,
+              parentId: null,
+            },
+          ]),
+        ),
+      )
       return
     }
     router.push(`${PROCESS_DOCUMENTS_PATH}?draftId=${encodeURIComponent(draftId)}`)
   }
 
-  async function loadChildFolders(parentId: string): Promise<void> {
-    if (childFoldersByParent[parentId]) {
+  async function loadChildPage(parentId: string, pageToken?: string): Promise<void> {
+    if ((!pageToken && childPagesByParent[parentId]) || loadingPages.current.has(parentId)) {
       return
     }
+    loadingPages.current.add(parentId)
+    setLoadingFolderIds((current) => ({ ...current, [parentId]: true }))
+    try {
+      const params = new URLSearchParams({ parentId })
+      if (pageToken) params.set('pageToken', pageToken)
+      const response = await fetch(`${PROCESS_FOLDERS_PATH}?${params.toString()}`, {
+        cache: 'no-store',
+      })
+      const payload = (await response.json()) as DriveSourcePage & { error?: string }
+      if (!response.ok) {
+        throw new Error(payload.error ?? 'Failed to load child folders.')
+      }
 
-    const response = await fetch(`${PROCESS_FOLDERS_PATH}?parentId=${encodeURIComponent(parentId)}`, {
-      cache: 'no-store',
-    })
-    const payload = (await response.json()) as { folders?: DriveFolderOption[]; error?: string }
-    if (!response.ok) {
-      throw new Error(payload.error ?? 'Failed to load child folders.')
+      setChildPagesByParent((current) => ({
+        ...current,
+        [parentId]: {
+          items: pageToken ? [...(current[parentId]?.items ?? []), ...payload.items] : payload.items,
+          nextPageToken: payload.nextPageToken,
+        },
+      }))
+    } finally {
+      loadingPages.current.delete(parentId)
+      setLoadingFolderIds((current) => ({ ...current, [parentId]: false }))
     }
+  }
 
-    setChildFoldersByParent((current) => ({
-      ...current,
-      [parentId]: payload.folders ?? [],
-    }))
+  function toggleFileSelection(file: DriveSourceOption): void {
+    setSelectedFiles((current) => {
+      if (!current[file.id]) {
+        return { ...current, [file.id]: file }
+      }
+      const next = { ...current }
+      delete next[file.id]
+      return next
+    })
   }
 
   function toggleFolderSelection(folder: DriveFolderOption): void {
@@ -196,7 +284,7 @@ export function ProcessDocumentsWorkspace({
     }))
 
     if (!expandedFolderIds[folderId]) {
-      void loadChildFolders(folderId).catch((error: unknown) => {
+      void loadChildPage(folderId).catch((error: unknown) => {
         setFoldersError(error instanceof Error ? error.message : 'Failed to load child folders.')
       })
     }
@@ -207,16 +295,23 @@ export function ProcessDocumentsWorkspace({
       void (async () => {
         setSubmitError(null)
         const selectedFolderIds = Object.keys(selectedFolders)
+        const selectedFileIds = Object.keys(selectedFiles)
         const { createBatchDraftAction } = await import('@actions/batchDrafts')
         const result = await createBatchDraftAction({
           sourceFolderIds: selectedFolderIds,
+          sourceFileIds: selectedFileIds,
           name: batchName,
           collectionName,
           collectionProposal,
           restartStage: startStage,
           requestedStages: batchDraftPipelineConfigToRequestedStages(pipelineConfig),
           executionMode: 'normal',
-          pipelineConfig: { ...pipelineConfig, sourceFolderIds: selectedFolderIds, sourceDocumentIds: [] },
+          pipelineConfig: {
+            ...pipelineConfig,
+            sourceFolderIds: selectedFolderIds,
+            sourceFileIds: selectedFileIds,
+            sourceDocumentIds: [],
+          },
           reason,
         })
         if (!result.ok) {
@@ -244,14 +339,23 @@ export function ProcessDocumentsWorkspace({
       </Box>
       {workspaceMode === 'draft' && initialDraft ? (
         <BatchDraftWorkspace
+          key={initialDraft.id}
           initialDraft={initialDraft}
           rootFolders={rootFolders}
-          childFoldersByParent={childFoldersByParent}
+          childPagesByParent={childPagesByParent}
           expandedFolderIds={expandedFolderIds}
+          loadingFolderIds={loadingFolderIds}
           selectedFolders={selectedFolders}
+          selectedFiles={selectedFiles}
           foldersError={foldersError}
           onToggleFolderSelection={toggleFolderSelection}
+          onToggleFileSelection={toggleFileSelection}
           onToggleFolderExpansion={toggleFolderExpansion}
+          onLoadMore={(folderId, pageToken) =>
+            void loadChildPage(folderId, pageToken).catch((error: unknown) =>
+              setFoldersError(error instanceof Error ? error.message : 'Failed to load files.'),
+            )
+          }
           onGoogleDriveExpandedChange={setIsGoogleDriveExpanded}
         />
       ) : null}
@@ -299,18 +403,31 @@ export function ProcessDocumentsWorkspace({
                 onReasonChange={setReason}
                 onSubmit={submitProcess}
               />
-              <ProcessSelectedFoldersPanel folders={selectedFolderList} />
+              <ProcessSelectedSourcesPanel
+                folders={selectedFolderList}
+                files={selectedFileList}
+                onRemoveFolder={toggleFolderSelection}
+                onRemoveFile={toggleFileSelection}
+              />
             </Box>
             <GoogleDriveFolderTree
               rootFolders={rootFolders}
-              childFoldersByParent={childFoldersByParent}
+              childPagesByParent={childPagesByParent}
               expandedFolderIds={expandedFolderIds}
+              loadingFolderIds={loadingFolderIds}
               selectedFolderIds={selectedFolders}
+              selectedFileIds={selectedFiles}
               error={foldersError}
               expanded={isGoogleDriveExpanded}
               onExpandedChange={setIsGoogleDriveExpanded}
               onToggleFolderSelection={toggleFolderSelection}
+              onToggleFileSelection={toggleFileSelection}
               onToggleFolderExpansion={toggleFolderExpansion}
+              onLoadMore={(folderId, pageToken) =>
+                void loadChildPage(folderId, pageToken).catch((error: unknown) =>
+                  setFoldersError(error instanceof Error ? error.message : 'Failed to load files.'),
+                )
+              }
             />
           </Stack>
         </AccordionPanel>

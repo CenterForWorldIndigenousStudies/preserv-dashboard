@@ -63,6 +63,7 @@ export async function createBatchDraftAction(input: CreateBatchDraftInput): Prom
     const result = await createBatchDraft({
       ...input,
       sourceFolderIds: input.sourceFolderIds?.map((sourceFolderId) => sourceFolderId.trim()),
+      sourceFileIds: input.sourceFileIds?.map((sourceFileId) => sourceFileId.trim()),
       documentIds: input.documentIds?.map((documentId) => documentId.trim()),
       name: input.name.trim(),
       reason: input.reason.trim(),
@@ -101,6 +102,7 @@ export async function updateBatchDraftAction(input: UpdateBatchDraftInput): Prom
       ...input,
       batchId: input.batchId.trim(),
       sourceFolderIds: input.sourceFolderIds?.map((sourceFolderId) => sourceFolderId.trim()),
+      sourceFileIds: input.sourceFileIds?.map((sourceFileId) => sourceFileId.trim()),
       sourceDocumentIds: input.sourceDocumentIds?.map((documentId) => documentId.trim()),
       name: input.name.trim(),
       reason: input.reason.trim(),

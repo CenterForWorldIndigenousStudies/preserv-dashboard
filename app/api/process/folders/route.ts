@@ -1,7 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server'
 
 import { getDashboardSession } from '@root/auth'
-import { listChildDriveFolders, listRootDriveFolders } from '@lib/googleDrive'
+import {
+  assertProcessDriveSourcesAllowed,
+  listProcessDriveChildren,
+  listRootDriveFolders,
+  resolveProcessDriveSources,
+} from '@lib/googleDrive'
 import { logEvent } from '@lib/observability'
 
 export const dynamic = 'force-dynamic'
@@ -15,14 +20,26 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
   }
 
   try {
+    const selectedIds = request.nextUrl.searchParams.getAll('selectedId').map((id) => id.trim()).filter(Boolean)
+    if (selectedIds.length > 0) {
+      const items = await resolveProcessDriveSources(selectedIds)
+      await assertProcessDriveSourcesAllowed(
+        items.filter((item) => item.itemType === 'folder').map((item) => item.id),
+        items.filter((item) => item.itemType === 'file').map((item) => item.id),
+      )
+      return NextResponse.json({ items })
+    }
+
     const parentId = request.nextUrl.searchParams.get('parentId')?.trim()
     if (parentId) {
       logEvent('debug', 'folder_browser_children_requested', {
         parentId,
         userEmail,
       })
-      const folders = await listChildDriveFolders(parentId)
-      return NextResponse.json({ folders })
+      await assertProcessDriveSourcesAllowed([parentId], [])
+      const pageToken = request.nextUrl.searchParams.get('pageToken')?.trim()
+      const page = await listProcessDriveChildren(parentId, pageToken || undefined)
+      return NextResponse.json(page)
     }
 
     logEvent('debug', 'folder_browser_root_requested', { userEmail })

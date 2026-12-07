@@ -163,6 +163,7 @@ function isoDate(value: Date | null): string | null {
   return value?.toISOString() ?? null
 }
 
+// eslint-disable-next-line complexity -- The summary decodes optional legacy draft fields and current source arrays.
 function summaryFromRow(row: {
   id: string
   name: string | null
@@ -206,6 +207,7 @@ function summaryFromRow(row: {
     executionMode: executionMode as ReprocessingDraftSummary['executionMode'],
     reason: textValue(storedDetails.reason) ?? '',
     sourceFolderIds: pipeline?.sourceFolderIds ?? [],
+    sourceFileIds: pipeline?.sourceFileIds ?? [],
     sourceDocumentIds: pipeline?.sourceDocumentIds ?? [],
     documentCount: row.document_to_batches.length,
     createdAt: isoDate(row.created_at),
@@ -571,15 +573,17 @@ function normalizeBatchDraftRequestedStages(
 export async function createBatchDraft(input: CreateBatchDraftInput): Promise<ReprocessingDraftActionResult> {
   const documentIds = normalizeDocumentIds(input.documentIds ?? [])
   const sourceFolderIds = normalizeDocumentIds(input.sourceFolderIds ?? [])
+  const sourceFileIds = normalizeDocumentIds(input.sourceFileIds ?? [])
   const name = input.name.trim()
   const reason = input.reason.trim()
   const restartStage = input.restartStage
   const requestedStages = normalizeBatchDraftRequestedStages(restartStage, input.requestedStages)
   const executionMode =
-    input.executionMode ??
-    (restartStage === DATA_INGESTER_SERVICE
+    sourceFolderIds.length > 0 || sourceFileIds.length > 0
       ? GENERATED_PIPELINE_EXECUTION_MODES.NORMAL
-      : GENERATED_PIPELINE_EXECUTION_MODES.REPROCESS)
+      : input.executionMode ?? (restartStage === DATA_INGESTER_SERVICE
+        ? GENERATED_PIPELINE_EXECUTION_MODES.NORMAL
+        : GENERATED_PIPELINE_EXECUTION_MODES.REPROCESS)
   const basePipelineConfig =
     input.pipelineConfig ??
     (restartStage === DATA_INGESTER_SERVICE
@@ -588,10 +592,11 @@ export async function createBatchDraft(input: CreateBatchDraftInput): Promise<Re
   const pipelineConfig: PipelineConfig = {
     ...basePipelineConfig,
     sourceFolderIds,
+    sourceFileIds,
     sourceDocumentIds: documentIds,
   }
   const validationError =
-    documentIds.length > 0 || sourceFolderIds.length > 0
+    documentIds.length > 0 || sourceFolderIds.length > 0 || sourceFileIds.length > 0
       ? validateDraftInput({ name, reason, restartStage, requestedStages })
       : 'At least one source folder or document is required.'
   if (validationError) return { ok: false, error: validationError }
@@ -778,6 +783,7 @@ export async function updateReprocessingDraft(
       const effectivePipelineConfig: PipelineConfig = {
         ...basePipelineConfig,
         sourceFolderIds: normalizeDocumentIds(input.sourceFolderIds ?? basePipelineConfig.sourceFolderIds ?? []),
+        sourceFileIds: normalizeDocumentIds(input.sourceFileIds ?? basePipelineConfig.sourceFileIds ?? []),
         sourceDocumentIds: normalizeDocumentIds(effectiveSourceDocumentIds),
       }
       const processingDetails = buildDraftProcessingDetails({
@@ -788,10 +794,11 @@ export async function updateReprocessingDraft(
         collectionNotes: textValue(input.collectionNotes),
         collectionProposal: input.collectionProposal,
         executionMode:
-          input.executionMode ??
-          (input.restartStage === DATA_INGESTER_SERVICE
+          effectivePipelineConfig.sourceFolderIds?.length || effectivePipelineConfig.sourceFileIds?.length
             ? GENERATED_PIPELINE_EXECUTION_MODES.NORMAL
-            : GENERATED_PIPELINE_EXECUTION_MODES.REPROCESS),
+            : input.executionMode ?? (input.restartStage === DATA_INGESTER_SERVICE
+              ? GENERATED_PIPELINE_EXECUTION_MODES.NORMAL
+              : GENERATED_PIPELINE_EXECUTION_MODES.REPROCESS),
         pipelineConfig: effectivePipelineConfig,
       })
       const previousValue = draftAuditValue(draft.name, draft.processing_details)

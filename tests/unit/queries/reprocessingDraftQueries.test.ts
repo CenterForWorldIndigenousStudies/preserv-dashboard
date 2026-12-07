@@ -121,6 +121,7 @@ describe('reprocessing draft queries', () => {
         executionMode: 'reprocess',
         reason: 'Low OCR confidence',
         sourceFolderIds: [],
+        sourceFileIds: [],
         sourceDocumentIds: [],
         documentCount: 2,
         createdAt: '2026-09-03T10:00:00.000Z',
@@ -139,6 +140,7 @@ describe('reprocessing draft queries', () => {
       'metadata_extractor',
     ])
     pipelineConfig.sourceFolderIds = ['folder-1']
+    pipelineConfig.sourceFileIds = ['drive-file-1']
     pipelineConfig.sourceDocumentIds = ['doc-1', 'doc-2']
     mockDb.batches.findMany.mockResolvedValue([
       {
@@ -170,6 +172,7 @@ describe('reprocessing draft queries', () => {
         pipelineConfig,
         reason: 'Reprocess selected source documents',
         sourceFolderIds: ['folder-1'],
+        sourceFileIds: ['drive-file-1'],
         sourceDocumentIds: ['doc-1', 'doc-2'],
         documentCount: 2,
       }),
@@ -336,6 +339,30 @@ describe('reprocessing draft queries', () => {
           sourceFolderIds: ['folder-1'],
           sourceDocumentIds: ['doc-1'],
         },
+      },
+    })
+  })
+
+  it('creates a file-only draft as normal processing while preserving selected stages', async () => {
+    mockDb.batches.findFirst.mockResolvedValue(null)
+    mockDb.batches.create.mockResolvedValue({ id: 'draft-file' })
+
+    const result = await createBatchDraft({
+      sourceFileIds: ['drive-file-1'],
+      name: 'File draft',
+      restartStage: 'ocr_processor',
+      requestedStages: ['ocr_processor', 'content_dedup', 'metadata_extractor'],
+      executionMode: 'reprocess',
+      reason: 'Process selected file',
+    })
+
+    expect(result.ok).toBe(true)
+    const createCall = mockDb.batches.create.mock.calls[0] as unknown as [{ data: { processing_details: string } }]
+    expect(JSON.parse(createCall[0].data.processing_details)).toMatchObject({
+      pipeline: {
+        executionMode: 'normal',
+        requestedStages: ['ocr_processor', 'content_dedup', 'metadata_extractor'],
+        config: { sourceFolderIds: [], sourceFileIds: ['drive-file-1'], sourceDocumentIds: [] },
       },
     })
   })

@@ -47,3 +47,15 @@ export const WithDocument: Story = {}
 export const EmptyDraft: Story = {
   args: { initialDraft: { ...meta.args.initialDraft, documentCount: 0, documents: [] } },
 }
+export const WithDriveFile: Story = {
+  args: {
+    initialDraft: { ...meta.args.initialDraft, executionMode: 'normal', sourceFileIds: ['drive-file-1'] },
+    selectedFolders: {},
+    selectedFiles: {
+      'drive-file-1': { id: 'drive-file-1', name: 'Interview.pdf', itemType: 'file', parentId: 'root' },
+    },
+    onToggleFolderSelection: () => {},
+    onToggleFileSelection: () => {},
+    onToggleFolderExpansion: () => {},
+  },
+}

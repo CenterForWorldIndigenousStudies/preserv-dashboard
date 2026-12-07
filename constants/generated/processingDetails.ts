@@ -91,6 +91,11 @@ export const GENERATED_PROCESSING_DETAILS_CONTRACT = {
         "description": "Google Drive folder IDs selected as sources for batch ingestion.",
         "valueType": "array"
       },
+      "sourceFileIds": {
+        "label": "Source File IDs",
+        "description": "Exact Google Drive file IDs selected as sources for batch ingestion.",
+        "valueType": "array"
+      },
       "sourceDocumentIds": {
         "label": "Source Document IDs",
         "description": "Existing document IDs selected as sources for batch materialization.",

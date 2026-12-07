@@ -19,6 +19,7 @@ export interface BatchDraftSummary {
   executionMode?: BatchDraftExecutionMode
   reason: string
   sourceFolderIds?: readonly string[]
+  sourceFileIds?: readonly string[]
   sourceDocumentIds?: readonly string[]
   documentCount: number
   createdAt: string | null
@@ -46,6 +47,7 @@ export interface BatchDraftDetail extends BatchDraftSummary {
 export interface CreateBatchDraftInput {
   documentIds?: readonly string[]
   sourceFolderIds?: readonly string[]
+  sourceFileIds?: readonly string[]
   name: string
   collectionName?: string
   collectionNotes?: string
@@ -61,6 +63,7 @@ export interface CreateBatchDraftInput {
 export interface UpdateBatchDraftInput {
   batchId: string
   sourceFolderIds?: readonly string[]
+  sourceFileIds?: readonly string[]
   sourceDocumentIds?: readonly string[]
   name: string
   collectionName?: string

@@ -38,6 +38,7 @@ export interface PipelineSelectionDraft {
   profileId: ProfileId
   mode: 'preset' | 'custom'
   sourceFolderIds?: string[]
+  sourceFileIds?: string[]
   sourceDocumentIds?: string[]
   metadataExtraction: MetadataExtractionConfig
   steps: {
@@ -68,6 +69,7 @@ export interface PipelineConfig {
   profileId: ProfileId
   mode: 'preset' | 'custom'
   sourceFolderIds?: string[]
+  sourceFileIds?: string[]
   sourceDocumentIds?: string[]
   metadataExtraction: MetadataExtractionConfig
   executionPlan: PipelineExecutionStep[]
@@ -187,6 +189,7 @@ export function parsePipelineConfig(value: unknown): PipelineConfig | null {
     profileId: record.profileId as ProfileId,
     mode: record.mode === 'custom' ? 'custom' : 'preset',
     sourceFolderIds: normalizeStringArray(record.sourceFolderIds),
+    sourceFileIds: normalizeStringArray(record.sourceFileIds),
     sourceDocumentIds: normalizeStringArray(record.sourceDocumentIds),
     metadataExtraction: parseMetadataExtractionConfig(record.metadataExtraction),
     executionPlan: executionPlan.sort((left, right) => left.order - right.order),
@@ -235,6 +238,7 @@ export function expandPresetToDraft(profileId: ProfileId): PipelineSelectionDraf
     profileId,
     mode: profileId === 'custom' ? 'custom' : 'preset',
     sourceFolderIds: [],
+    sourceFileIds: [],
     sourceDocumentIds: [],
     metadataExtraction: {
       mode: 'direct',
@@ -392,6 +396,7 @@ export function draftToPipelineConfig(draft: PipelineSelectionDraft): PipelineCo
     profileId: draft.profileId,
     mode: draft.mode,
     sourceFolderIds: normalizeStringArray(draft.sourceFolderIds),
+    sourceFileIds: normalizeStringArray(draft.sourceFileIds),
     sourceDocumentIds: normalizeStringArray(draft.sourceDocumentIds),
     metadataExtraction: {
       mode: draft.metadataExtraction.mode,
@@ -411,6 +416,7 @@ export function pipelineConfigToDraft(config: PipelineConfig): PipelineSelection
     profileId,
     mode: config.mode,
     sourceFolderIds: [...(config.sourceFolderIds ?? [])],
+    sourceFileIds: [...(config.sourceFileIds ?? [])],
     sourceDocumentIds: [...(config.sourceDocumentIds ?? [])],
     metadataExtraction: { ...config.metadataExtraction },
     steps: {

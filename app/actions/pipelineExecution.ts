@@ -22,6 +22,7 @@ import { getBatchDraft } from '@lib/queries/batchDraftQueries'
 import { createCollection, findCollectionByCanonicalName } from '@lib/queries/collectionQueries'
 import { normalizeTagName } from '@lib/tagUtils'
 import { normalizeReprocessingRequestedStages } from '@lib/reprocessingDrafts'
+import { assertProcessDriveSourcesAllowed } from '@lib/googleDrive'
 import {
   triggerContentDedup,
   triggerDataIngesterBatch,
@@ -118,10 +119,22 @@ type ExecutionPreflight =
   | { ok: true; sourceBatch: Awaited<ReturnType<typeof getPipelineExecutionSnapshot>> | null }
   | { ok: false; error: string }
 
+const DRAFT_MODE_CHANGED_ERROR = 'The draft processing mode has changed. Reload the draft before submitting.'
+
+function draftModeChanged(
+  draft: NonNullable<Awaited<ReturnType<typeof getBatchDraft>>>,
+  requestedMode: PipelineExecutionRequest['mode'],
+): boolean {
+  const hasDriveSources = Boolean(draft.sourceFolderIds?.length || draft.sourceFileIds?.length)
+  const savedMode = hasDriveSources ? GENERATED_PIPELINE_EXECUTION_MODES.NORMAL : draft.executionMode
+  return savedMode !== undefined && savedMode !== requestedMode
+}
+
 async function preflightReprocess(request: PipelineExecutionRequest): Promise<string | null> {
   if (request.draftBatchId) {
     const draft = await getBatchDraft(request.draftBatchId)
     if (draft) {
+      if (draftModeChanged(draft, request.mode)) return DRAFT_MODE_CHANGED_ERROR
       if (draft.restartStage !== request.restartStage)
         return 'The selected stage does not match the draft restart stage.'
       if (JSON.stringify(draft.requestedStages) !== JSON.stringify(request.requestedStages ?? draft.requestedStages)) {
@@ -155,10 +168,13 @@ async function preflightReprocess(request: PipelineExecutionRequest): Promise<st
   return null
 }
 
+// The preflight keeps the saved draft, stage plan, collection, and Drive-source checks together.
+// eslint-disable-next-line complexity -- Each branch rejects a distinct submission mismatch.
 async function preflightDraft(request: PipelineExecutionRequest): Promise<string | null> {
   if (!request.draftBatchId) return null
   const draft = await getBatchDraft(request.draftBatchId)
   if (!draft) return 'The batch draft was not found or is no longer editable.'
+  if (draftModeChanged(draft, request.mode)) return DRAFT_MODE_CHANGED_ERROR
   if (draft.restartStage !== request.restartStage) {
     return 'The selected stage does not match the draft start stage.'
   }
@@ -167,9 +183,17 @@ async function preflightDraft(request: PipelineExecutionRequest): Promise<string
     return 'The selected stages do not match the draft processing plan.'
   }
   const folderCount = draft.sourceFolderIds?.length ?? draft.pipelineConfig?.sourceFolderIds?.length ?? 0
+  const fileCount = draft.sourceFileIds?.length ?? draft.pipelineConfig?.sourceFileIds?.length ?? 0
   const documentCount = draft.sourceDocumentIds?.length ?? draft.documents.length
-  if (folderCount === 0 && documentCount === 0) {
-    return 'A batch draft must contain at least one source folder or document.'
+  if (folderCount === 0 && fileCount === 0 && documentCount === 0) {
+    return 'A batch draft must contain at least one source folder, file, or document.'
+  }
+  if (folderCount > 0 || fileCount > 0) {
+    try {
+      await assertProcessDriveSourcesAllowed(draft.sourceFolderIds ?? [], draft.sourceFileIds ?? [])
+    } catch (error: unknown) {
+      return error instanceof Error ? error.message : 'A selected Google Drive source is unavailable.'
+    }
   }
   return null
 }
@@ -301,6 +325,7 @@ async function resolveDraftCollection(
   }
 }
 
+// eslint-disable-next-line complexity -- Draft, reprocess, and stage dispatch share one trigger context.
 async function triggerRequestedExecution(
   request: PipelineExecutionRequest,
   sourceBatch: Awaited<ReturnType<typeof getPipelineExecutionSnapshot>>['batch'],
@@ -309,6 +334,9 @@ async function triggerRequestedExecution(
   idempotencyKey: string,
 ): Promise<unknown> {
   const draft = request.draftBatchId ? await getBatchDraft(request.draftBatchId) : null
+  if (request.mode === GENERATED_PIPELINE_EXECUTION_MODES.NORMAL && request.draftBatchId && !draft) {
+    throw new Error('The batch draft is no longer editable.')
+  }
   const trigger =
     request.mode === GENERATED_PIPELINE_EXECUTION_MODES.REPROCESS && request.draftBatchId
       ? triggerDataIngesterReprocess
@@ -337,7 +365,10 @@ async function triggerRequestedExecution(
     newBatchName: request.newBatchName,
     draftBatchId: request.draftBatchId,
     collection: request.collection,
-    pipelineConfig: request.pipelineConfig,
+    pipelineConfig:
+      request.mode === GENERATED_PIPELINE_EXECUTION_MODES.NORMAL && request.draftBatchId
+        ? draft?.pipelineConfig
+        : request.pipelineConfig,
     requestedStages: request.requestedStages ? [...request.requestedStages] : undefined,
   })
 }

@@ -5,10 +5,12 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { PROCESS_FOLDERS_PATH } from '@constants/paths'
+import { ProcessSelectedSourcesPanel } from '@molecules/ProcessSelectedSourcesPanel'
 import { ProcessDocumentsWorkspace } from '@organisms/ProcessDocumentsWorkspace'
 import type { ReprocessingDraftDetail } from 'types/reprocessingDrafts'
 
 const push = vi.fn()
+const createBatchDraftAction = vi.fn()
 
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ refresh: vi.fn(), push }),
@@ -23,7 +25,29 @@ vi.mock('@organisms/ProcessBatchMonitor', () => ({
 }))
 
 vi.mock('@organisms/BatchDraftWorkspace', () => ({
-  BatchDraftWorkspace: () => <div>{'Draft workspace'}</div>,
+  BatchDraftWorkspace: ({ selectedFiles }: { selectedFiles?: Record<string, { name: string }> }) => (
+    <div>
+      {'Draft workspace'}
+      {Object.values(selectedFiles ?? {})
+        .map((file) => file.name)
+        .join(', ')}
+      {Object.keys(selectedFiles ?? {}).length ? (
+        <ProcessSelectedSourcesPanel
+          folders={[]}
+          files={
+            Object.values(selectedFiles ?? {}) as {
+              id: string
+              name: string
+              itemType: 'file'
+              parentId: string | null
+            }[]
+          }
+          onRemoveFolder={() => {}}
+          onRemoveFile={() => {}}
+        />
+      ) : null}
+    </div>
+  ),
 }))
 
 vi.mock('@molecules/BatchCart', () => ({
@@ -35,10 +59,25 @@ vi.mock('@molecules/BatchCart', () => ({
 }))
 
 vi.mock('@molecules/BatchDraftForm', () => ({
-  BatchDraftForm: ({ onNameChange }: { onNameChange: (value: string) => void }) => (
-    <input aria-label={'Batch name'} onChange={(event) => onNameChange(event.target.value)} />
+  BatchDraftForm: ({
+    onNameChange,
+    onSubmit,
+    canSubmit,
+  }: {
+    onNameChange: (value: string) => void
+    onSubmit: () => void
+    canSubmit: boolean
+  }) => (
+    <div>
+      <input aria-label={'Batch name'} onChange={(event) => onNameChange(event.target.value)} />
+      <button type={'button'} disabled={!canSubmit} onClick={onSubmit}>
+        {'Save batch draft'}
+      </button>
+    </div>
   ),
 }))
+
+vi.mock('@actions/batchDrafts', () => ({ createBatchDraftAction }))
 
 vi.mock('@molecules/ConfirmationDialog', () => ({
   ConfirmationDialog: ({
@@ -60,15 +99,15 @@ vi.mock('@molecules/ConfirmationDialog', () => ({
       </div>
     ) : null,
 }))
-
-
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 let mountedRoot: Root | undefined
 
-function renderWorkspace(props: {
-  initialDraft?: ReprocessingDraftDetail
-} = {}): HTMLElement {
+function renderWorkspace(
+  props: {
+    initialDraft?: ReprocessingDraftDetail
+  } = {},
+): HTMLElement {
   const container = document.createElement('div')
   document.body.appendChild(container)
   mountedRoot = createRoot(container)
@@ -106,7 +145,7 @@ describe('ProcessDocumentsWorkspace', () => {
     })
 
     expect(container.textContent).toContain('Create a new batch')
-    expect(container.textContent).toContain('Browse Google Drive folders')
+    expect(container.textContent).toContain('Browse Google Drive files and folders')
     expect(container.querySelector('[aria-expanded="true"]')).not.toBeNull()
   })
 
@@ -128,6 +167,48 @@ describe('ProcessDocumentsWorkspace', () => {
 
     expect(container.textContent).not.toContain('Draft workspace')
     expect(container.querySelector('input[aria-label="Batch name"]')).not.toBeNull()
+  })
+
+  it('clears removal marks when opening a different draft with the same Drive file', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (url === PROCESS_FOLDERS_PATH) return Promise.resolve(new Response(JSON.stringify({ folders: [] })))
+      if (url.includes('selectedId=file-1')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({ items: [{ id: 'file-1', name: 'File.pdf', itemType: 'file', parentId: null }] }),
+          ),
+        )
+      }
+      throw new Error(`Unexpected request: ${url}`)
+    })
+    const firstDraft = { ...buildDraft(), sourceFileIds: ['file-1'] }
+    const container = renderWorkspace({ initialDraft: firstDraft })
+    await act(async () => {
+      await Promise.resolve()
+    })
+    act(() => container.querySelector<HTMLInputElement>('input[type="checkbox"]')?.click())
+    const removeButton = [...container.querySelectorAll<HTMLButtonElement>('button')].find(
+      (button) => button.textContent?.trim() === 'Remove',
+    )
+    expect(removeButton?.disabled).toBe(false)
+
+    act(() =>
+      mountedRoot?.render(
+        <ProcessDocumentsWorkspace
+          initialBatches={[]}
+          initialDrafts={[]}
+          initialDraft={{ ...firstDraft, id: 'draft-2' }}
+        />,
+      ),
+    )
+    await act(async () => {
+      await Promise.resolve()
+    })
+    const nextRemoveButton = [...container.querySelectorAll<HTMLButtonElement>('button')].find(
+      (button) => button.textContent?.trim() === 'Remove',
+    )
+    expect(nextRemoveButton?.disabled).toBe(true)
   })
 
   it('confirms before managing a draft when the new batch form has changes', async () => {
@@ -180,6 +261,74 @@ describe('ProcessDocumentsWorkspace', () => {
     })
 
     expect(push).toHaveBeenCalledWith('/process-documents?draftId=draft-1')
+  })
+
+  it('creates a file-only batch draft with exact file IDs', async () => {
+    createBatchDraftAction.mockResolvedValue({ ok: true, batchId: 'new-draft' })
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (url === PROCESS_FOLDERS_PATH)
+        return Promise.resolve(new Response(JSON.stringify({ folders: [{ id: 'root', name: 'Root' }] })))
+      if (url.includes('parentId=root'))
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              items: [{ id: 'file-1', name: 'File.pdf', itemType: 'file', parentId: 'root' }],
+              nextPageToken: null,
+            }),
+          ),
+        )
+      throw new Error(`Unexpected request: ${url}`)
+    })
+    const container = renderWorkspace()
+    await act(async () => {
+      await Promise.resolve()
+    })
+    await act(async () => {
+      const browse = [...container.querySelectorAll('button')].find((button) => button.textContent === 'Browse')
+      browse?.click()
+      await Promise.resolve()
+    })
+    void act(() =>
+      container
+        .querySelectorAll('input[type="checkbox"]')[1]
+        ?.dispatchEvent(new MouseEvent('click', { bubbles: true })),
+    )
+    act(() => {
+      const input = container.querySelector('input[aria-label="Batch name"]')
+      if (!input) throw new Error('Batch name input not found')
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(input, 'File batch')
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => {
+      ;[...container.querySelectorAll('button')].find((button) => button.textContent === 'Save batch draft')?.click()
+      await Promise.resolve()
+    })
+    expect(container.textContent).toContain('File.pdf')
+    expect(createBatchDraftAction).toHaveBeenCalledWith(
+      expect.objectContaining({ sourceFolderIds: [], sourceFileIds: ['file-1'], executionMode: 'normal' }),
+    )
+  })
+
+  it('restores a saved file name when reopening a draft', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (url === PROCESS_FOLDERS_PATH) return Promise.resolve(new Response(JSON.stringify({ folders: [] })))
+      if (url.includes('selectedId=file-1'))
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              items: [{ id: 'file-1', name: 'Saved.pdf', itemType: 'file', parentId: 'root' }],
+            }),
+          ),
+        )
+      throw new Error(`Unexpected request: ${url}`)
+    })
+    const container = renderWorkspace({ initialDraft: { ...buildDraft(), sourceFileIds: ['file-1'] } })
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(container.textContent).toContain('Saved.pdf')
   })
 })
 

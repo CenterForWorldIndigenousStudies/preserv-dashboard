@@ -20,6 +20,7 @@ const nextConfig: NextConfig = {
   outputFileTracingIncludes: {
     '/db': ['PRESERVATION_DB.md'],
     '/ready-for-library': ['READY_FOR_LIBRARY_PUBLICATION.md'],
+    '/process-documents': ['PROCESS_DOCUMENTS.md'],
   },
 }
 
