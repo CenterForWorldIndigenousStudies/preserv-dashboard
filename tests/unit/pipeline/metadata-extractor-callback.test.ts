@@ -6,12 +6,16 @@ const {
   mockRecordMetadataExtractorCompletion,
   mockMarkProcessStageCallbackReceived,
   mockFinalizePipelineReadinessIfDue,
+  mockApplyMetadataCallbackCompletion,
+  MockCallbackIdentityConflict,
   mockLogEvent,
 } = vi.hoisted(() => ({
   mockGetProcessBatchStatus: vi.fn(),
   mockRecordMetadataExtractorCompletion: vi.fn(),
   mockMarkProcessStageCallbackReceived: vi.fn(),
   mockFinalizePipelineReadinessIfDue: vi.fn(),
+  mockApplyMetadataCallbackCompletion: vi.fn(),
+  MockCallbackIdentityConflict: class extends Error {},
   mockLogEvent: vi.fn(),
 }))
 
@@ -24,6 +28,11 @@ vi.mock('@lib/processBatches', () => ({
 vi.mock('@lib/pipelineTriggers', () => ({
   getPipelineContinuationContext: () => undefined,
   finalizePipelineReadinessIfDue: mockFinalizePipelineReadinessIfDue,
+}))
+
+vi.mock('@lib/metadataCallbackCompletion', () => ({
+  applyMetadataCallbackCompletion: mockApplyMetadataCallbackCompletion,
+  CallbackIdentityConflict: MockCallbackIdentityConflict,
 }))
 
 vi.mock('@lib/observability', () => ({
@@ -85,5 +94,63 @@ describe('metadata-extractor callback route', () => {
       expect.objectContaining({ batchId: 'batch-1' }),
     )
     vi.useRealTimers()
+  })
+
+  it('uses the durable transaction path for worker callbacks', async () => {
+    mockApplyMetadataCallbackCompletion.mockResolvedValue('applied')
+    mockGetProcessBatchStatus.mockResolvedValue({
+      batchId: 'batch-1',
+      metadataExtractor: { mode: 'direct' },
+    })
+
+    const response = await POST(new NextRequest(`http://localhost${METADATA_EXTRACTOR_CALLBACK_PATH}`, {
+      method: 'POST',
+      headers: {
+        authorization: 'Bearer metadata-extractor-token',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        batch_id: 'batch-1',
+        request_id: 'request-1',
+        operation_id: 'operation-1',
+        queue_item_id: 'queue-1',
+        stage: 'metadata_extractor',
+        status: 'completed',
+        processed_count: 1,
+        extracted_count: 1,
+        failed_count: 0,
+      }),
+    }))
+
+    expect(response.status).toBe(204)
+    expect(mockApplyMetadataCallbackCompletion.mock.calls[0]?.[0]).toMatchObject({
+      body: { queue_item_id: 'queue-1' },
+      parsed: { queueItemId: 'queue-1', requestId: 'request-1' },
+    })
+    expect(mockRecordMetadataExtractorCompletion).not.toHaveBeenCalled()
+  })
+
+  it('returns a conflict when a callback identity is reused with different content', async () => {
+    mockApplyMetadataCallbackCompletion.mockRejectedValue(
+      new MockCallbackIdentityConflict('Callback body does not match the saved delivery envelope.'),
+    )
+
+    const response = await POST(new NextRequest(`http://localhost${METADATA_EXTRACTOR_CALLBACK_PATH}`, {
+      method: 'POST',
+      headers: {
+        authorization: 'Bearer metadata-extractor-token',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        batch_id: 'batch-1',
+        request_id: 'request-1',
+        operation_id: 'operation-1',
+        queue_item_id: 'queue-1',
+        stage: 'metadata_extractor',
+        status: 'completed',
+      }),
+    }))
+
+    expect(response.status).toBe(409)
   })
 })

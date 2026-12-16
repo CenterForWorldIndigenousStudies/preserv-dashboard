@@ -1,13 +1,20 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-const { mockFinalizePipelineBatchReadiness, mockTriggerMetadataExtractor, mockUpdateMany } = vi.hoisted(() => ({
+const {
+  mockFinalizePipelineBatchReadiness,
+  mockFinalizePipelineBatchReadinessInTransaction,
+  mockTriggerMetadataExtractor,
+  mockUpdateMany,
+} = vi.hoisted(() => ({
   mockFinalizePipelineBatchReadiness: vi.fn(),
+  mockFinalizePipelineBatchReadinessInTransaction: vi.fn(),
   mockTriggerMetadataExtractor: vi.fn(),
   mockUpdateMany: vi.fn(),
 }))
 
 vi.mock('@lib/pipelineReadiness', () => ({
   finalizePipelineBatchReadiness: mockFinalizePipelineBatchReadiness,
+  finalizePipelineBatchReadinessInTransaction: mockFinalizePipelineBatchReadinessInTransaction,
 }))
 
 vi.mock('@lib/db', () => ({
@@ -154,7 +161,7 @@ describe('pipelineTriggers', () => {
 
     await finalizePipelineReadinessIfDue(batch)
 
-    expect(mockFinalizePipelineBatchReadiness).toHaveBeenCalledWith('batch-1')
+    expect(mockFinalizePipelineBatchReadinessInTransaction).toHaveBeenCalledWith(expect.anything(), 'batch-1')
     expect(mockUpdateMany.mock.calls[0]?.[0]).toMatchObject({
       where: {
         id: 'batch-1',

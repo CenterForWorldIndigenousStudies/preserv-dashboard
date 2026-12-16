@@ -14,8 +14,10 @@ import {
   isPipelineBatchTerminal,
   shouldFinalizePipelineReadiness,
 } from '@lib/pipelineExecution'
-import { finalizePipelineBatchReadiness } from '@lib/pipelineReadiness'
+import { finalizePipelineBatchReadiness, finalizePipelineBatchReadinessInTransaction } from '@lib/pipelineReadiness'
 import { markProcessBatchComplete } from '@lib/processBatches'
+import { db } from '@lib/db'
+import type { Prisma, PrismaClient } from '@lib/prisma/generated/client'
 import type { PipelineExecutionContextInput } from '@lib/pipelineExecutionContext'
 export {
   triggerContentDedup,
@@ -115,11 +117,18 @@ export function shouldCloseProcessStream(batch: ProcessBatchStatus): boolean {
   return isPipelineBatchTerminal(batch)
 }
 
-export async function finalizePipelineReadinessIfDue(batch: ProcessBatchStatus | null): Promise<void> {
+export async function finalizePipelineReadinessIfDue(
+  batch: ProcessBatchStatus | null,
+  client: PrismaClient | Prisma.TransactionClient = db,
+): Promise<void> {
   if (!batch || !shouldFinalizePipelineReadiness(batch)) {
     return
   }
 
-  await finalizePipelineBatchReadiness(batch.batchId)
-  await markProcessBatchComplete(batch.batchId)
+  if (typeof (client as PrismaClient).$transaction === 'function') {
+    await finalizePipelineBatchReadiness(batch.batchId, client as PrismaClient)
+  } else {
+    await finalizePipelineBatchReadinessInTransaction(client, batch.batchId)
+  }
+  await markProcessBatchComplete(batch.batchId, client)
 }

@@ -43,19 +43,26 @@ interface CandidateReadinessDocument {
   quality: { validation_status: string | null } | null
 }
 
-export async function finalizePipelineBatchReadiness(batchId: string, client: ReadinessDbClient = db): Promise<void> {
+export async function finalizePipelineBatchReadiness(batchId: string, client: PrismaClient = db): Promise<void> {
   await client.$transaction(
     async (tx) => {
-      const links = (await tx.document_to_batches.findMany({
-        where: { batch_id: batchId },
-        select: { document_id: true },
-      })) as BatchLinkRow[]
-      await refreshDocumentReadinessInTransaction(
-        tx,
-        links.map((link) => link.document_id),
-      )
+      await finalizePipelineBatchReadinessInTransaction(tx, batchId)
     },
     { timeout: READINESS_TRANSACTION_TIMEOUT_MS },
+  )
+}
+
+export async function finalizePipelineBatchReadinessInTransaction(
+  tx: Prisma.TransactionClient,
+  batchId: string,
+): Promise<void> {
+  const links = (await tx.document_to_batches.findMany({
+    where: { batch_id: batchId },
+    select: { document_id: true },
+  })) as BatchLinkRow[]
+  await refreshDocumentReadinessInTransaction(
+    tx,
+    links.map((link) => link.document_id),
   )
 }
 

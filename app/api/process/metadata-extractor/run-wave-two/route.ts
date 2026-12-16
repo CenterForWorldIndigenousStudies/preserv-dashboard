@@ -4,7 +4,11 @@ import { NextRequest, NextResponse } from 'next/server'
 import { METADATA_EXTRACTOR_CALLBACK_PATH, METADATA_EXTRACTOR_RUN_WAVE_TWO_PATH } from '@constants/paths'
 import { DASHBOARD_BASE_URL } from '@constants/server'
 import { logEvent } from '@lib/observability'
-import { getProcessBatchStatus } from '@lib/processBatches'
+import {
+  getProcessBatchStatus,
+  registerMetadataExtractorCallbackRequest,
+  rollbackMetadataExtractorCallbackRequest,
+} from '@lib/processBatches'
 import { getDashboardSession } from '@root/auth'
 
 export const dynamic = 'force-dynamic'
@@ -63,6 +67,22 @@ function validateBatchForWaveTwo(
   return null
 }
 
+async function restoreCallbackRequest(
+  batchId: string,
+  requestId: string,
+  previousRequestId: string | null,
+): Promise<void> {
+  try {
+    await rollbackMetadataExtractorCallbackRequest(batchId, 'metadata_extractor_wave_two', requestId, previousRequestId)
+  } catch (error: unknown) {
+    logEvent('error', 'metadata_extractor_callback_request_rollback_failed', {
+      batchId,
+      requestId,
+      errorMessage: error instanceof Error ? error.message : 'Failed to restore callback request state.',
+    })
+  }
+}
+
 export async function POST(request: NextRequest): Promise<NextResponse> {
   const session = await getDashboardSession()
   const startedBy = session?.user?.email?.trim()
@@ -101,8 +121,14 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   const requestId = randomUUID()
   const initiatedAt = new Date().toISOString()
   const callbackUrl = new URL(METADATA_EXTRACTOR_CALLBACK_PATH, DASHBOARD_BASE_URL).toString()
+  let previousRequestId: string | null = null
 
   try {
+    previousRequestId = await registerMetadataExtractorCallbackRequest(
+      batchId,
+      'metadata_extractor_wave_two',
+      requestId,
+    )
     const response = await fetch(new URL('/metadata-extractor/run-wave-two', triggerConfig.pipelineBaseUrl), {
       method: 'POST',
       headers: {
@@ -141,6 +167,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     })
     return NextResponse.json(payload, { status: response.status })
   } catch (error: unknown) {
+    await restoreCallbackRequest(batchId, requestId, previousRequestId)
     const message = error instanceof Error ? error.message : 'Failed to queue metadata extractor wave two.'
     logEvent('error', 'metadata_extractor_wave_two_failed', {
       batchId,

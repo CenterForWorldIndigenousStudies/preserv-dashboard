@@ -14,6 +14,7 @@ export interface RawProcessStageCallbackDetails {
   httpStatus?: unknown
   errorType?: string | null
   errorMessage?: string | null
+  latestRequestIds?: Record<string, string> | null
 }
 
 export interface RawProcessStageDetails {

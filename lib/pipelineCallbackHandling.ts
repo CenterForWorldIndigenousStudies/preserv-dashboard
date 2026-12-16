@@ -4,6 +4,7 @@ import { GENERATED_PIPELINE_EXECUTION_MODES } from '@constants/generated/pipelin
 import { DATA_INGESTER_SERVICE } from '@constants/pipeline'
 import { PIPELINE_STAGE_STATUSES } from '@constants/pipelineStageStatuses'
 import { logEvent } from '@lib/observability'
+import { CallbackIdentityConflict } from '@lib/metadataCallbackCompletion'
 import { parseBearerToken, parsePipelineCallbackBody, type ParsedPipelineCallbackBody } from '@lib/pipelineCallbacks'
 import { getProcessBatchStatus, recordProcessStageFailure } from '@lib/processBatches'
 import type { CallbackStageKey, PipelineCallbackBody, ProcessBatchStatus } from 'types/pipelineContracts'
@@ -163,6 +164,6 @@ export async function handlePipelineCallback({
       status: parsedRequest.parsed.status,
       errorMessage: message,
     })
-    return NextResponse.json({ error: message }, { status: 500 })
+    return NextResponse.json({ error: message }, { status: error instanceof CallbackIdentityConflict ? 409 : 500 })
   }
 }

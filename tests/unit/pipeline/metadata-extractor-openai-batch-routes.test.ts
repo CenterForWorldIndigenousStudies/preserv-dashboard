@@ -1,10 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
-const { mockGetDashboardSession, mockGetProcessBatchStatus, mockLogEvent } = vi.hoisted(() => ({
+const {
+  mockGetDashboardSession,
+  mockGetProcessBatchStatus,
+  mockLogEvent,
+  mockRegisterCallbackRequest,
+  mockRollbackCallbackRequest,
+} = vi.hoisted(() => ({
   mockGetDashboardSession: vi.fn(),
   mockGetProcessBatchStatus: vi.fn(),
   mockLogEvent: vi.fn(),
+  mockRegisterCallbackRequest: vi.fn(),
+  mockRollbackCallbackRequest: vi.fn(),
 }))
 
 vi.mock('@root/auth', () => ({
@@ -13,6 +21,8 @@ vi.mock('@root/auth', () => ({
 
 vi.mock('@lib/processBatches', () => ({
   getProcessBatchStatus: mockGetProcessBatchStatus,
+  registerMetadataExtractorCallbackRequest: mockRegisterCallbackRequest,
+  rollbackMetadataExtractorCallbackRequest: mockRollbackCallbackRequest,
 }))
 
 vi.mock('@lib/observability', () => ({
@@ -121,6 +131,7 @@ describe('metadata extractor OpenAI batch routes', () => {
       },
     })
     mockGetProcessBatchStatus.mockResolvedValue(buildBatchStatus())
+    mockRegisterCallbackRequest.mockResolvedValue(null)
   })
 
   afterEach(() => {
@@ -156,6 +167,51 @@ describe('metadata extractor OpenAI batch routes', () => {
     const requestUrl = vi.mocked(fetch).mock.calls[0]?.[0]
     expect(requestUrl instanceof URL ? requestUrl.toString() : requestUrl).toBe(
       'http://localhost:8000/metadata-extractor/openai-batch-status',
+    )
+    expect(mockRegisterCallbackRequest).toHaveBeenCalledWith(
+      'batch-1',
+      'metadata_extractor_openai_batch_status',
+      expect.any(String),
+    )
+  })
+
+  it('restores the previous status request when pipeline-api rejects a new poll', async () => {
+    mockRegisterCallbackRequest.mockResolvedValue('previous-request')
+    vi.mocked(fetch).mockResolvedValue(new Response(JSON.stringify({ detail: 'Unavailable' }), { status: 503 }))
+    const request = new NextRequest(`http://localhost${METADATA_EXTRACTOR_OPENAI_BATCH_STATUS_PATH}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ batchId: 'batch-1' }),
+    })
+
+    const response = await postOpenAIBatchStatus(request)
+
+    expect(response.status).toBe(502)
+    expect(mockRollbackCallbackRequest).toHaveBeenCalledWith(
+      'batch-1',
+      'metadata_extractor_openai_batch_status',
+      expect.any(String),
+      'previous-request',
+    )
+  })
+
+  it('records the latest wave two request before queuing the action', async () => {
+    vi.mocked(fetch).mockResolvedValue(
+      new Response(JSON.stringify({ batchId: 'batch-1', status: 'queued' }), { status: 202 }),
+    )
+    const request = new NextRequest(`http://localhost${METADATA_EXTRACTOR_RUN_WAVE_TWO_PATH}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ batchId: 'batch-1' }),
+    })
+
+    const response = await postRunWaveTwo(request)
+
+    expect(response.status).toBe(202)
+    expect(mockRegisterCallbackRequest).toHaveBeenCalledWith(
+      'batch-1',
+      'metadata_extractor_wave_two',
+      expect.any(String),
     )
   })
 

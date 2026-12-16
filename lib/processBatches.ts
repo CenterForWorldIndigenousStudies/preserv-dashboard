@@ -4,6 +4,7 @@ import { ROLLBACK_IN_PROGRESS_BATCH_LIFECYCLE_STATUSES, getBatchPublicationState
 import { toBatchProperties } from '@lib/batchProperties'
 import { normalizeProcessBatchDetails, parseProcessingDetails, resolveStageDetailKey } from '@lib/pipelineNormalization'
 import { parsePipelineConfig, pipelineConfigToRequestedStages, type PipelineConfig } from '@lib/pipelineConfig'
+import type { Prisma, PrismaClient } from '@lib/prisma/generated/client'
 import type {
   CallbackStageKey,
   ProcessBatchStatus,
@@ -46,12 +47,73 @@ function toIsoString(value: Date | null): string | null {
   return value?.toISOString() ?? null
 }
 
-async function hasManualEditAfterStart(startedAt: Date | null): Promise<boolean> {
+type ProcessBatchDbClient = PrismaClient | Prisma.TransactionClient
+
+export type MetadataExtractorCallbackAction = 'metadata_extractor_openai_batch_status' | 'metadata_extractor_wave_two'
+
+async function updateLatestMetadataCallbackRequest(
+  batchId: string,
+  action: MetadataExtractorCallbackAction,
+  nextRequestId: string | null,
+  expectedCurrentRequestId?: string,
+): Promise<{ previousRequestId: string | null; updated: boolean }> {
+  return db.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM batches WHERE id = ${batchId} FOR UPDATE`
+    const batch = await tx.batches.findUnique({ where: { id: batchId }, select: { processing_details: true } })
+    if (!batch) throw new Error(`Batch ${batchId} was not found`)
+
+    const details = parseProcessingDetails(batch.processing_details)
+    const stage = details.metadataExtractor ?? {}
+    const callback = stage.callback ?? {}
+    const latestRequestIds = callback.latestRequestIds ?? {}
+    const currentRequestId = latestRequestIds[action] ?? null
+    if (expectedCurrentRequestId !== undefined && currentRequestId !== expectedCurrentRequestId) {
+      return { previousRequestId: currentRequestId, updated: false }
+    }
+
+    const nextLatestRequestIds = { ...latestRequestIds }
+    if (nextRequestId === null) delete nextLatestRequestIds[action]
+    else nextLatestRequestIds[action] = nextRequestId
+    await tx.batches.update({
+      where: { id: batchId },
+      data: {
+        processing_details: JSON.stringify({
+          ...details,
+          metadataExtractor: {
+            ...stage,
+            callback: { ...callback, latestRequestIds: nextLatestRequestIds },
+          },
+        }),
+      },
+    })
+    return { previousRequestId: currentRequestId, updated: true }
+  })
+}
+
+export async function registerMetadataExtractorCallbackRequest(
+  batchId: string,
+  action: MetadataExtractorCallbackAction,
+  requestId: string,
+): Promise<string | null> {
+  const result = await updateLatestMetadataCallbackRequest(batchId, action, requestId)
+  return result.previousRequestId
+}
+
+export async function rollbackMetadataExtractorCallbackRequest(
+  batchId: string,
+  action: MetadataExtractorCallbackAction,
+  requestId: string,
+  previousRequestId: string | null,
+): Promise<void> {
+  await updateLatestMetadataCallbackRequest(batchId, action, previousRequestId, requestId)
+}
+
+async function hasManualEditAfterStart(startedAt: Date | null, client: ProcessBatchDbClient = db): Promise<boolean> {
   if (!startedAt) {
     return false
   }
 
-  const edit = await db.edit_history.findFirst({
+  const edit = await client.edit_history.findFirst({
     where: {
       editor_email: { not: null },
       edited_at: { gt: startedAt },
@@ -62,8 +124,11 @@ async function hasManualEditAfterStart(startedAt: Date | null): Promise<boolean>
   return edit !== null
 }
 
-async function toProcessBatchStatus(batch: SelectedBatchFields): Promise<ProcessBatchStatus> {
-  const manualEditAfterStart = await hasManualEditAfterStart(batch.started_at)
+async function toProcessBatchStatus(
+  batch: SelectedBatchFields,
+  client: ProcessBatchDbClient = db,
+): Promise<ProcessBatchStatus> {
+  const manualEditAfterStart = await hasManualEditAfterStart(batch.started_at, client)
   return buildProcessBatchStatus(batch, manualEditAfterStart)
 }
 
@@ -142,17 +207,20 @@ export async function getProcessBatchStatuses(limit = 25): Promise<ProcessBatchS
     select: processBatchSelect,
   })
 
-  const statuses = await Promise.all(batches.map(toProcessBatchStatus))
+  const statuses = await Promise.all(batches.map((batch) => toProcessBatchStatus(batch)))
   return statuses.filter(hasProcessState)
 }
 
-export async function getProcessBatchStatus(batchId: string): Promise<ProcessBatchStatus | null> {
-  const batch = await db.batches.findUnique({
+export async function getProcessBatchStatus(
+  batchId: string,
+  client: ProcessBatchDbClient = db,
+): Promise<ProcessBatchStatus | null> {
+  const batch = await client.batches.findUnique({
     where: { id: batchId },
     select: processBatchSelect,
   })
 
-  return batch ? await toProcessBatchStatus(batch) : null
+  return batch ? await toProcessBatchStatus(batch, client) : null
 }
 
 function withRequestedStages(details: RawProcessBatchDetails, requestedStages: string[]): RawProcessBatchDetails {
@@ -211,8 +279,9 @@ async function updateProcessStageCallbackReceived(
   batchId: string,
   stageKey: CallbackStageKey,
   receivedAt: number | string,
+  client: ProcessBatchDbClient = db,
 ): Promise<void> {
-  const batch = await db.batches.findUnique({
+  const batch = await client.batches.findUnique({
     where: { id: batchId },
     select: processBatchSelect,
   })
@@ -241,7 +310,7 @@ async function updateProcessStageCallbackReceived(
   }
 
   const serializedDetails = JSON.stringify(nextDetails)
-  await db.batches.update({
+  await client.batches.update({
     where: { id: batchId },
     data: { processing_details: serializedDetails },
   })
@@ -251,12 +320,13 @@ export async function markProcessStageCallbackReceived(
   batchId: string,
   stageKey: CallbackStageKey,
   receivedAt: number | string,
+  client: ProcessBatchDbClient = db,
 ): Promise<void> {
-  await updateProcessStageCallbackReceived(batchId, stageKey, receivedAt)
+  await updateProcessStageCallbackReceived(batchId, stageKey, receivedAt, client)
 }
 
-export async function markProcessBatchComplete(batchId: string): Promise<void> {
-  await db.batches.updateMany({
+export async function markProcessBatchComplete(batchId: string, client: ProcessBatchDbClient = db): Promise<void> {
+  await client.batches.updateMany({
     where: {
       id: batchId,
       lifecycle_status: {
@@ -326,9 +396,9 @@ export async function recordProcessStageFailure(
     where: { id: batchId },
     data: {
       processing_details: JSON.stringify(nextDetails),
-      ...(!ROLLBACK_IN_PROGRESS_BATCH_LIFECYCLE_STATUSES.has(batch.lifecycle_status)
-        && batch.lifecycle_status !== GENERATED_BATCH_LIFECYCLE_STATUSES.PUBLICATION_LOCKED
-        && batch.lifecycle_status !== GENERATED_BATCH_LIFECYCLE_STATUSES.PUBLISHED
+      ...(!ROLLBACK_IN_PROGRESS_BATCH_LIFECYCLE_STATUSES.has(batch.lifecycle_status) &&
+      batch.lifecycle_status !== GENERATED_BATCH_LIFECYCLE_STATUSES.PUBLICATION_LOCKED &&
+      batch.lifecycle_status !== GENERATED_BATCH_LIFECYCLE_STATUSES.PUBLISHED
         ? { lifecycle_status: GENERATED_BATCH_LIFECYCLE_STATUSES.FAILED }
         : {}),
     },
@@ -354,8 +424,9 @@ function buildCompletionUpdateData(nextDetails: RawProcessBatchDetails): {
 export async function recordMetadataExtractorCompletion(
   batchId: string,
   { requestId, initiatedAt, completedAt, processedCount, extractedCount, failedCount }: MetadataExtractorCompletionArgs,
+  client: ProcessBatchDbClient = db,
 ): Promise<void> {
-  const batch = await db.batches.findUnique({
+  const batch = await client.batches.findUnique({
     where: { id: batchId },
     select: processBatchSelect,
   })
@@ -376,7 +447,7 @@ export async function recordMetadataExtractorCompletion(
       requestId,
       requestedByApp: 'preserv-dashboard',
       initiatedAt,
-      startedAt: initiatedAt,
+      startedAt: currentStageDetails.startedAt ?? initiatedAt,
       completedAt,
       lastTransitionAt: completedAt,
       processedCount,
@@ -388,7 +459,7 @@ export async function recordMetadataExtractorCompletion(
     },
   }
 
-  await db.batches.update({
+  await client.batches.update({
     where: { id: batchId },
     data: {
       ...buildCompletionUpdateData(nextDetails),

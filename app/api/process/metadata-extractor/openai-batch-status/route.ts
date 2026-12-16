@@ -4,7 +4,11 @@ import { NextRequest, NextResponse } from 'next/server'
 import { METADATA_EXTRACTOR_CALLBACK_PATH, METADATA_EXTRACTOR_OPENAI_BATCH_STATUS_PATH } from '@constants/paths'
 import { DASHBOARD_BASE_URL } from '@constants/server'
 import { logEvent } from '@lib/observability'
-import { getProcessBatchStatus } from '@lib/processBatches'
+import {
+  getProcessBatchStatus,
+  registerMetadataExtractorCallbackRequest,
+  rollbackMetadataExtractorCallbackRequest,
+} from '@lib/processBatches'
 import { getDashboardSession } from '@root/auth'
 
 export const dynamic = 'force-dynamic'
@@ -36,6 +40,27 @@ function requireTriggerConfig(): { pipelineBaseUrl: string; triggerToken: string
     throw new Error('PIPELINE_CALLBACK_TOKEN is not configured.')
   }
   return { pipelineBaseUrl, triggerToken, callbackToken }
+}
+
+async function restoreCallbackRequest(
+  batchId: string,
+  requestId: string,
+  previousRequestId: string | null,
+): Promise<void> {
+  try {
+    await rollbackMetadataExtractorCallbackRequest(
+      batchId,
+      'metadata_extractor_openai_batch_status',
+      requestId,
+      previousRequestId,
+    )
+  } catch (error: unknown) {
+    logEvent('error', 'metadata_extractor_callback_request_rollback_failed', {
+      batchId,
+      requestId,
+      errorMessage: error instanceof Error ? error.message : 'Failed to restore callback request state.',
+    })
+  }
 }
 
 export async function POST(request: NextRequest): Promise<NextResponse> {
@@ -87,8 +112,14 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   const requestId = randomUUID()
   const initiatedAt = new Date().toISOString()
   const callbackUrl = new URL(METADATA_EXTRACTOR_CALLBACK_PATH, DASHBOARD_BASE_URL).toString()
+  let previousRequestId: string | null = null
 
   try {
+    previousRequestId = await registerMetadataExtractorCallbackRequest(
+      batchId,
+      'metadata_extractor_openai_batch_status',
+      requestId,
+    )
     const response = await fetch(new URL('/metadata-extractor/openai-batch-status', triggerConfig.pipelineBaseUrl), {
       method: 'POST',
       headers: {
@@ -127,6 +158,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     })
     return NextResponse.json(payload, { status: response.status })
   } catch (error: unknown) {
+    await restoreCallbackRequest(batchId, requestId, previousRequestId)
     const message = error instanceof Error ? error.message : 'Failed to queue OpenAI batch status check.'
     logEvent('error', 'metadata_extractor_openai_batch_status_failed', {
       batchId,

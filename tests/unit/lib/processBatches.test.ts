@@ -1,14 +1,18 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { mockEditHistoryFindFirst, mockFindUnique, mockUpdate, mockUpdateMany } = vi.hoisted(() => ({
-  mockEditHistoryFindFirst: vi.fn(),
-  mockFindUnique: vi.fn(),
-  mockUpdate: vi.fn(),
-  mockUpdateMany: vi.fn(),
-}))
+const { mockEditHistoryFindFirst, mockFindUnique, mockQueryRaw, mockTransaction, mockUpdate, mockUpdateMany } =
+  vi.hoisted(() => ({
+    mockEditHistoryFindFirst: vi.fn(),
+    mockFindUnique: vi.fn(),
+    mockQueryRaw: vi.fn(),
+    mockTransaction: vi.fn(),
+    mockUpdate: vi.fn(),
+    mockUpdateMany: vi.fn(),
+  }))
 
 vi.mock('@lib/db', () => ({
   db: {
+    $transaction: mockTransaction,
     batches: {
       findUnique: mockFindUnique,
       update: mockUpdate,
@@ -26,6 +30,8 @@ import {
   markProcessStageCallbackReceived,
   recordProcessStageFailure,
   recordMetadataExtractorCompletion,
+  registerMetadataExtractorCallbackRequest,
+  rollbackMetadataExtractorCallbackRequest,
 } from '@lib/processBatches'
 
 function buildBatchRow(processingDetails: Record<string, unknown>) {
@@ -68,6 +74,14 @@ function getUpdateArg(): {
 }
 
 describe('processBatches', () => {
+  beforeEach(() => {
+    mockTransaction.mockImplementation((callback: (tx: unknown) => unknown) =>
+      Promise.resolve(
+        callback({ $queryRaw: mockQueryRaw, batches: { findUnique: mockFindUnique, update: mockUpdate } }),
+      ),
+    )
+  })
+
   afterEach(() => {
     vi.clearAllMocks()
   })
@@ -85,6 +99,42 @@ describe('processBatches', () => {
       data: {
         lifecycle_status: 'complete',
       },
+    })
+  })
+
+  it('tracks the latest callback request per OpenAI queue action and rolls back a rejected request', async () => {
+    mockFindUnique.mockResolvedValue(
+      buildBatchRow({
+        metadataExtractor: { callback: { latestRequestIds: { metadata_extractor_wave_two: 'previous-request' } } },
+      }),
+    )
+    mockUpdate.mockResolvedValue(undefined)
+
+    const previousRequestId = await registerMetadataExtractorCallbackRequest(
+      'batch-1',
+      'metadata_extractor_wave_two',
+      'new-request',
+    )
+    expect(previousRequestId).toBe('previous-request')
+    expect(getUpdatedProcessingDetails()).toMatchObject({
+      metadataExtractor: { callback: { latestRequestIds: { metadata_extractor_wave_two: 'new-request' } } },
+    })
+
+    mockFindUnique.mockResolvedValue(
+      buildBatchRow({
+        metadataExtractor: { callback: { latestRequestIds: { metadata_extractor_wave_two: 'new-request' } } },
+      }),
+    )
+    mockUpdate.mockClear()
+    await rollbackMetadataExtractorCallbackRequest(
+      'batch-1',
+      'metadata_extractor_wave_two',
+      'new-request',
+      previousRequestId,
+    )
+
+    expect(getUpdatedProcessingDetails()).toMatchObject({
+      metadataExtractor: { callback: { latestRequestIds: { metadata_extractor_wave_two: 'previous-request' } } },
     })
   })
 
@@ -573,7 +623,7 @@ describe('processBatches', () => {
 
     expect(getUpdatedProcessingDetails()).toMatchObject({
       pipeline: {
-          requestedStages: ['metadata_extractor'],
+        requestedStages: ['metadata_extractor'],
       },
       metadataExtractor: {
         status: 'completed',
@@ -592,9 +642,11 @@ describe('processBatches', () => {
       },
     })
     expect(mockUpdate).toHaveBeenCalledTimes(1)
-    const updateCall = mockUpdate.mock.calls[0]?.[0] as { where?: { id?: string }; data?: { processing_details?: unknown } }
+    const updateCall = mockUpdate.mock.calls[0]?.[0] as {
+      where?: { id?: string }
+      data?: { processing_details?: unknown }
+    }
     expect(updateCall.where).toEqual({ id: 'batch-4' })
     expect(typeof updateCall.data?.processing_details).toBe('string')
   })
-
 })

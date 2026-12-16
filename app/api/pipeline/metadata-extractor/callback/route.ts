@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 
 import { finalizePipelineReadinessIfDue } from '@lib/pipelineTriggers'
 import { handlePipelineCallback } from '@lib/pipelineCallbackHandling'
+import { applyMetadataCallbackCompletion } from '@lib/metadataCallbackCompletion'
 import {
   getProcessBatchStatus,
   markProcessStageCallbackReceived,
@@ -35,6 +36,10 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
 
       const completedAt = new Date().toISOString()
       const receivedAt = Math.floor(Date.now() / 1000)
+      if (parsed.queueItemId) {
+        await applyMetadataCallbackCompletion({ body, parsed })
+        return
+      }
       if (!isOpenAIBatchMode) {
         await recordMetadataExtractorCompletion(parsed.batchId, {
           requestId: parsed.requestId,

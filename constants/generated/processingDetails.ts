@@ -364,6 +364,16 @@ export const GENERATED_PROCESSING_DETAILS_CONTRACT = {
         "label": "Error Message",
         "description": "Callback delivery error message.",
         "valueType": "string"
+      },
+      "completedReceipts": {
+        "label": "Completed Receipts",
+        "description": "Callback identities already applied by the dashboard, keyed by queue action and request identity.",
+        "valueType": "object"
+      },
+      "latestRequestIds": {
+        "label": "Latest Request IDs",
+        "description": "Most recently queued metadata callback request identifiers, keyed by queue action.",
+        "valueType": "object"
       }
     }
   },
