@@ -1,6 +1,6 @@
 {
   "name": "cwis-preservation-dashboard",
-  "version": "0.2.143",
+  "version": "0.2.146",
   "private": true,
   "scripts": {
     "build": "run-s db:prisma:generate build:next",

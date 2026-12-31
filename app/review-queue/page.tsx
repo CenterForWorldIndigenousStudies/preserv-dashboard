@@ -14,6 +14,7 @@ import {
   type StatusOption,
 } from '@lib/search'
 import { getNeedsReviewDocuments } from '@lib/queries/reviewQueueQueries'
+import { getDistinctCollections } from '@lib/queries/queries'
 import type { DocumentsQueryParams } from '@lib/queries/documentQueries'
 import { getBatchDrafts } from '@lib/queries/batchDraftQueries'
 import { PAGE_LABELS } from '@constants/pageLabels'
@@ -23,8 +24,7 @@ import { ReviewQueueHelp } from './ReviewQueueHelp'
 
 export const dynamic = 'force-dynamic'
 
-const REVIEW_QUEUE_FILTER_OPTIONS: FilterOptions = {
-  collections: [],
+const REVIEW_QUEUE_FILTER_OPTIONS: Omit<FilterOptions, 'collections'> = {
   accessLevels: [...ACCESS_LEVEL_OPTIONS],
   statuses: [...REVIEW_QUEUE_DEFAULT_VALIDATION_STATUSES],
 }
@@ -92,7 +92,10 @@ async function ReviewQueueContent({
 }: ReviewQueuePageProps & { initialDrafts: Awaited<ReturnType<typeof getBatchDrafts>> }) {
   const resolvedSearchParams = await searchParams
   const initialQuery = parseReviewQueueQueryParams(resolvedSearchParams)
-  const initialData = await getNeedsReviewDocuments(initialQuery)
+  const [initialData, collections] = await Promise.all([
+    getNeedsReviewDocuments(initialQuery),
+    getDistinctCollections(),
+  ])
   const tableKey = JSON.stringify(initialQuery)
 
   return (
@@ -100,7 +103,7 @@ async function ReviewQueueContent({
       key={tableKey}
       initialData={initialData}
       initialQuery={initialQuery}
-      filterOptions={REVIEW_QUEUE_FILTER_OPTIONS}
+      filterOptions={{ ...REVIEW_QUEUE_FILTER_OPTIONS, collections }}
       initialDrafts={initialDrafts}
     />
   )
